@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icon-192.png" />
+  <title>Control de Gastos & Auditoría</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <!-- PDF.js para desbloqueo LOCAL de estados de cuenta (claves nunca salen de tu teléfono) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div>
+        <h1>Control de Gastos</h1>
+        <div class="topbar-sub" id="syncStatus">Sin conectar · Configura en Ajustes</div>
+      </div>
+      <button class="icon-btn" id="btnSyncTop">↻ Sincronizar</button>
+    </header>
+
+    <div id="dueBanner" class="alert-banner danger hidden"></div>
+    <div id="setupBanner" class="alert-banner hidden">
+      Configura tu URL de Apps Script y Token en la pestaña <b>Ajustes</b> para activar la auditoría automática.
+    </div>
+
+    <!-- TAB 1: CAPTURA RÁPIDA (5 SEGUNDOS) -->
+    <main id="tab-captura" class="page active">
+      <div class="card">
+        <div class="card-title">1. Foto de recibo o nota de voz</div>
+        <div class="capture-grid">
+          <button class="big-action primary" id="btnCamera">
+            <span class="emoji">📷</span>
+            <span>Tomar Foto</span>
+          </button>
+          <button class="big-action" id="btnVoice">
+            <span class="emoji">🎙️</span>
+            <span id="voiceLabel">Dictar Gasto</span>
+          </button>
+        </div>
+        <input type="file" id="fileCamera" accept="image/*" capture="environment" class="hidden" />
+        <div id="imgPreviewWrap" class="preview-wrap hidden">
+          <img id="imgPreview" alt="Vista previa recibo" />
+          <button class="preview-clear" id="btnClearImg">×</button>
+        </div>
+        <textarea id="txtNota" rows="2" placeholder="Opcional: escribe o dicta (ej. 850 pesos peaje y café en efectivo)"></textarea>
+        <select id="selOrigenFondo">
+          <option value="">Origen del pago: Detectar automático (o Efectivo)</option>
+          <option value="Efectivo">Efectivo en mano</option>
+          <option value="APAP Visa Infinite *5426">APAP Visa Infinite (*5426)</option>
+          <option value="APAP Visa Familiar *7033">APAP Visa Familiar (*7033)</option>
+          <option value="Promerica Platinum *1566">Promerica Platinum (*1566)</option>
+          <option value="Promerica Business *2690">Promerica Business (*2690)</option>
+          <option value="Banco Santa Cruz Gold *3736">Banco Santa Cruz Gold (*3736)</option>
+          <option value="Banco Popular Débito *7215">Banco Popular Débito (*7215)</option>
+          <option value="Transferencia Personal">Transferencia Bancaria Personal</option>
+        </select>
+      </div>
+
+      <div class="card">
+        <div class="card-title">2. Toca la cuenta destino (envío rápido)</div>
+        <div id="captureAccountsGrid" class="chip-grid"></div>
+        <div id="agudeloProjectDrawer" class="sub-drawer hidden">
+          <div class="card-title" style="margin-bottom:8px; color:#38bdf8;">Proyecto de Agudelo:</div>
+          <div id="agudeloProjectsGrid" class="chip-grid"></div>
+        </div>
+        <button class="btn-full" id="btnEnviarCaptura">Guardar y Analizar con IA</button>
+      </div>
+
+      <div id="aiResultCard" class="card hidden"></div>
+    </main>
+
+    <!-- TAB 2: PENDIENTES DE GMAIL (48H + TRANSFERENCIAS) -->
+    <main id="tab-pendientes" class="page">
+      <div class="card">
+        <div class="row-between">
+          <div>
+            <div style="font-weight:700;">Bandeja Gmail y Transferencias</div>
+            <div class="topbar-sub">Toca una cuenta para clasificar en 1 segundo</div>
+          </div>
+        </div>
+        <div class="capture-grid" style="margin-top:10px; margin-bottom:0;">
+          <button class="icon-btn" id="btnScan48">🔍 Barrido 48h</button>
+          <button class="icon-btn" id="btnScan15" style="border-color:#0ea5e9; color:#7dd3fc;">🧪 Prueba 15 días</button>
+        </div>
+      </div>
+      <div id="pendientesList"></div>
+    </main>
+
+    <!-- TAB 3: ESTADOS DE CUENTA PDF (DESBLOQUEO AUTOMÁTICO LOCAL) -->
+    <main id="tab-estados" class="page">
+      <div class="card">
+        <div style="font-weight:700;">Conciliador de Estados PDF</div>
+        <div class="topbar-sub" style="margin-top:4px;">
+          Prueba automáticamente sin clave → tu Cédula → tu RNC en tu teléfono (tus claves nunca salen del dispositivo).
+        </div>
+      </div>
+      <div id="estadosList"></div>
+      <div id="statementAuditReport" class="card hidden"></div>
+    </main>
+
+    <!-- TAB 4: RESUMEN, REEMBOLSOS, EFECTIVO Y CONSULTOR IA -->
+    <main id="tab-resumen" class="page">
+      <div class="kpi-row">
+        <div class="kpi">
+          <div class="kpi-label">Efectivo en mano (DOP)</div>
+          <div class="kpi-val" id="kpiCash" style="color:#34d399;">RD$ 0.00</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Pendientes Gmail</div>
+          <div class="kpi-val" id="kpiPending" style="color:#fbbf24;">0</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Reembolsos Pendientes por Empresa</div>
+        <div id="reembolsosList"></div>
+      </div>
+
+      <div class="card">
+        <div class="row-between" style="margin-bottom:8px;">
+          <div class="card-title" style="margin:0;">Arqueo / Ajuste de Efectivo</div>
+        </div>
+        <div class="capture-grid" style="margin-bottom:0;">
+          <input class="input" id="cashAmt" type="number" step="0.01" placeholder="Monto (+ / -)" style="margin:0;" />
+          <input class="input" id="cashNote" type="text" placeholder="Concepto (ej. Arqueo)" style="margin:0;" />
+        </div>
+        <button class="btn-full secondary" id="btnAddCash">Registrar en Caja Efectivo</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Consultar mis cuentas con IA</div>
+        <div id="chatOutput" class="chat-box">Pregunta lo que necesites sobre tus gastos, proyectos de Agudelo, préstamos o estados de cuenta.</div>
+        <input class="input" id="chatInput" type="text" placeholder="Ej: ¿Cuánto me debe Agudelo del proyecto East Town?" />
+        <button class="btn-full" id="btnAskAI">Consultar</button>
+      </div>
+    </main>
+
+    <!-- TAB 5: AJUSTES & ONBOARDING DINÁMICO -->
+    <main id="tab-ajustes" class="page">
+      <div class="card">
+        <div class="card-title">Conexión con Google Apps Script</div>
+        <input class="input" id="cfgUrl" type="url" placeholder="URL Web App (https://script.google.com/macros/s/.../exec)" />
+        <input class="input" id="cfgToken" type="password" placeholder="PWA_API_TOKEN generado en Sheets" />
+        <label class="topbar-sub">Fecha oficial de inicio:</label>
+        <input class="input" id="cfgStartDate" type="date" value="2026-12-25" />
+        <button class="btn-full" id="btnSaveConn">Guardar y Conectar</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Desbloqueo Automático de PDFs (Solo Local)</div>
+        <div class="topbar-sub" style="margin-bottom:8px;">
+          Se guardan únicamente en la memoria de este teléfono para intentar abrir los estados de APAP, Promerica, Santa Cruz y Popular automáticamente.
+        </div>
+        <input class="input" id="cfgCedula" type="password" placeholder="Tu Cédula (ej. 40212345678)" />
+        <input class="input" id="cfgRnc" type="password" placeholder="RNC empresarial principal (opcional)" />
+        <button class="btn-full secondary" id="btnSaveLocalKeys">Guardar Claves Locales</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Proyectos de Agudelo (separados por coma)</div>
+        <textarea id="cfgAgudeloProjs" rows="2" placeholder="East Town, Aura Boulevard, Epic River..."></textarea>
+        <button class="btn-full secondary" id="btnSaveAgudeloProjs">Actualizar Proyectos</button>
+
+        <div class="divider"></div>
+        <div class="card-title">Agregar Nueva Cuenta / Empresa</div>
+        <input class="input" id="newAcctName" type="text" placeholder="Nombre (ej. BG Services)" />
+        <button class="btn-full secondary" id="btnAddAcct">Agregar Cuenta</button>
+
+        <div class="divider"></div>
+        <div class="card-title">Agregar Nueva Tarjeta o Banco</div>
+        <input class="input" id="newProdBanco" type="text" placeholder="Banco (ej. BHD)" />
+        <div class="capture-grid" style="margin-bottom:0;">
+          <input class="input" id="newProdNombre" type="text" placeholder="Producto (ej. Visa)" style="margin:0;" />
+          <input class="input" id="newProdU4" type="text" maxlength="4" placeholder="Últimos 4" style="margin:0;" />
+        </div>
+        <select id="newProdProp" style="margin-top:8px;">
+          <option value="Personal_Mixta">Personal / Mixta (Genera reembolso)</option>
+          <option value="Empresa_100">100% Empresa (Sin reembolso)</option>
+        </select>
+        <button class="btn-full secondary" id="btnAddProd">Agregar Producto</button>
+      </div>
+    </main>
+
+    <!-- NAVEGACIÓN INFERIOR -->
+    <nav class="bottom-nav">
+      <button class="nav-btn active" data-tab="captura"><span class="ico">➕</span><span>Capturar</span></button>
+      <button class="nav-btn" data-tab="pendientes">
+        <span class="ico">📥</span><span>Pendientes</span>
+        <span id="navBadgePend" class="nav-badge hidden">0</span>
+      </button>
+      <button class="nav-btn" data-tab="estados">
+        <span class="ico">📄</span><span>Estados</span>
+        <span id="navBadgeEst" class="nav-badge hidden">0</span>
+      </button>
+      <button class="nav-btn" data-tab="resumen"><span class="ico">📊</span><span>Resumen</span></button>
+      <button class="nav-btn" data-tab="ajustes"><span class="ico">⚙️</span><span>Ajustes</span></button>
+    </nav>
+  </div>
+
+  <!-- MODAL PARA CLAVE DE PDF SOLO SI FALLA EL DESBLOQUEO AUTOMÁTICO -->
+  <div id="pwdModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div style="font-weight:800; font-size:1rem; margin-bottom:6px;">Clave requerida para este PDF</div>
+      <div class="topbar-sub" id="pwdModalDesc" style="margin-bottom:12px;">
+        Probamos sin contraseña, con tu cédula y tu RNC. Ingresa la clave de este banco para desbloquearlo y guardarla localmente:
+      </div>
+      <input class="input" id="pwdModalInput" type="password" placeholder="Contraseña del estado PDF" />
+      <div class="capture-grid" style="margin-bottom:0;">
+        <button class="btn-full secondary" id="btnPwdCancel" style="margin:0;">Cancelar</button>
+        <button class="btn-full" id="btnPwdConfirm" style="margin:0;">Desbloquear</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
