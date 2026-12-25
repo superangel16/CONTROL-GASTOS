@@ -280,3 +280,22 @@ html, body {
   padding: 12px; min-height: 90px; max-height: 260px; overflow-y: auto;
   font-size: 0.86rem; line-height: 1.5; white-space: pre-wrap; margin-bottom: 10px;
 }
+
+/* Email Modal Viewer & Audit Reconciliation Table (v1.3) */
+.modal-box.wide { max-width: 520px; width: 100%; }
+.email-frame {
+  width: 100%; height: 52dvh; border: 1px solid var(--border); border-radius: 12px;
+  background: #ffffff; margin: 10px 0;
+}
+.audit-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; margin: 8px 0; }
+.audit-table th, .audit-table td { padding: 6px 6px; border-bottom: 1px solid var(--border); text-align: right; }
+.audit-table th:first-child, .audit-table td:first-child { text-align: left; }
+.audit-table tr.total-row td { font-weight: 800; border-top: 2px solid var(--border); }
+.credit-row { border-color: rgba(16, 185, 129, 0.55); background: var(--accent-soft); }
+.pay-strip {
+  margin-top: 8px; padding: 8px 10px; border-radius: 10px; font-size: 0.78rem;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.pay-strip.paid { background: var(--accent-soft); border-color: rgba(16, 185, 129, 0.4); color: var(--accent-text); }
+.pay-strip.partial { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.4); color: var(--warn-text); }
+.pay-strip.unpaid { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.4); color: var(--danger-text); }

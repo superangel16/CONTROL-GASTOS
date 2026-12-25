@@ -19,7 +19,8 @@ const state = {
   histPreset: 'month',
   chartCurrency: 'DOP',
   movSubView: 'gastos',
-  editingTx: null
+  editingTx: null,
+  currentEmailSearchQuery: ''
 };
 
 function loadLocalCfg() {
@@ -40,8 +41,9 @@ function toast(msg, ms = 2600) {
 
 function fmtMoney(n, mon = 'DOP') {
   const val = Number(n) || 0;
+  const sign = val < 0 ? '-' : '';
   const prefix = mon === 'USD' ? 'US$ ' : 'RD$ ';
-  return prefix + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return sign + prefix + Math.abs(val).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 function setSyncStatus(txt) {
@@ -49,7 +51,7 @@ function setSyncStatus(txt) {
 }
 
 // ============================================================================
-// TEMA CLARO / OSCURO / AUTOMÁTICO (ADAPTADO AL TELÉFONO + CAMBIO MANUAL)
+// TEMA CLARO / OSCURO / AUTOMÁTICO
 // ============================================================================
 function applyTheme(mode) {
   const m = (mode === 'light' || mode === 'dark') ? mode : 'auto';
@@ -76,13 +78,45 @@ function cycleThemeQuick() {
 }
 
 // ============================================================================
-// ENLACE DIRECTO AL CORREO EN GMAIL (MÓVIL / APP ANDROID)
+// VISOR INSTANTÁNEO DE CORREO ORIGINAL + ENLACE DIRECTO GMAIL (v1.3)
 // ============================================================================
-function buildGmailLink(gmailId) {
-  if (!gmailId) return '';
-  const email = (state.data && state.data.userEmail) ? state.data.userEmail : '';
-  const auth = email ? ('?authuser=' + encodeURIComponent(email)) : '/u/0/';
-  return `https://mail.google.com/mail/${auth}#all/${encodeURIComponent(gmailId)}`;
+async function openEmailViewer(gmailId) {
+  if (!gmailId) { toast('Este movimiento no proviene de un correo.'); return; }
+  const modal = document.getElementById('emailModal');
+  const subjEl = document.getElementById('emailModalSubj');
+  const metaEl = document.getElementById('emailModalMeta');
+  const frame = document.getElementById('emailFrame');
+  const openBtn = document.getElementById('btnEmailOpenGmail');
+
+  subjEl.textContent = 'Cargando correo original...';
+  metaEl.textContent = 'Consultando Gmail...';
+  frame.srcdoc = '<div style="font-family:sans-serif;padding:20px;color:#475569;">Cargando contenido exacto del correo...</div>';
+  openBtn.href = '#';
+  modal.classList.remove('hidden');
+
+  try {
+    const mail = await apiCall('getEmailDetail', { gmailId: String(gmailId) });
+    subjEl.textContent = mail.subject || '(Sin asunto)';
+    metaEl.textContent = `${mail.from} · ${mail.date}`;
+    state.currentEmailSearchQuery = mail.searchQuery || mail.subject || '';
+
+    // Construir URL móvil directa de Gmail Web (conversación exacta) con fallback a permalink
+    const auth = mail.userEmail ? ('?authuser=' + encodeURIComponent(mail.userEmail)) : '';
+    const exactUrl = mail.threadId
+      ? `https://mail.google.com/mail/mu/mp/${auth}#cv/All/${encodeURIComponent(mail.threadId)}`
+      : (mail.permalink || `https://mail.google.com/mail/${auth}#all/${encodeURIComponent(gmailId)}`);
+    openBtn.href = exactUrl;
+
+    // Renderizar HTML limpio en iframe aislado (muestra las tablas exactas de APAP, Promerica, BSC, etc.)
+    const safeHtml = mail.htmlBody
+      ? `<base target="_blank"><style>body{font-family:-apple-system,sans-serif;font-size:13px;margin:10px;color:#0f172a;word-break:break-word;}img{max-width:100%;height:auto;}table{max-width:100%!important;}</style>${mail.htmlBody.replace(/<script[\s\S]*?<\/script>/gi, '')}`
+      : `<pre style="font-family:sans-serif;white-space:pre-wrap;padding:12px;">${escapeHtml(mail.plainBody || '')}</pre>`;
+    frame.srcdoc = safeHtml;
+  } catch (err) {
+    subjEl.textContent = 'No se pudo cargar el correo';
+    metaEl.textContent = err.message;
+    frame.srcdoc = `<div style="font-family:sans-serif;padding:16px;color:#b91c1c;">${escapeHtml(err.message)}</div>`;
+  }
 }
 
 // ============================================================================
@@ -154,11 +188,17 @@ function renderAll() {
 
   updateBadgesAndKPIs();
 
+  // Banner alertas vencimiento SOLO para cortes realmente IMPAGOS
   const dueBanner = document.getElementById('dueBanner');
   if (d.alertasVencimiento && d.alertasVencimiento.length) {
-    dueBanner.innerHTML = d.alertasVencimiento.map(a =>
-      `⚠️ <b>Pago próximo (${a.diasRestantes}d):</b> ${a.banco} *${a.ultimos4} vence ${a.fechaLimite} · ${fmtMoney(a.totalDop, 'DOP')} / ${fmtMoney(a.totalUsd, 'USD')}`
-    ).join('<br/>');
+    dueBanner.innerHTML = d.alertasVencimiento.map(a => {
+      const daysTxt = a.diasRestantes < 0 ? `Vencido hace ${Math.abs(a.diasRestantes)}d` : (a.diasRestantes === 0 ? 'Vence HOY' : `En ${a.diasRestantes}d`);
+      const parts = [];
+      if (a.pendienteDop > 5) parts.push(fmtMoney(a.pendienteDop, 'DOP'));
+      if (a.pendienteUsd > 0.5) parts.push(fmtMoney(a.pendienteUsd, 'USD'));
+      const label = a.estadoPago === 'Pago_Parcial' ? 'Saldo restante' : 'Pago próximo';
+      return `⚠️ <b>${label} (${daysTxt}):</b> ${escapeHtml(a.banco)} *${a.ultimos4} vence ${a.fechaLimite} · <b>${parts.join(' / ')}</b>`;
+    }).join('<br/>');
     dueBanner.classList.remove('hidden');
   } else {
     dueBanner.classList.add('hidden');
@@ -208,8 +248,10 @@ function updateBadgesAndKPIs() {
   bPend.textContent = pCount;
   bPend.classList.toggle('hidden', pCount === 0);
 
+  // Badge de Estados solo cuenta los pendientes de desbloquear o los no pagados con pendientes
   const eCount = (state.data.estados || []).filter(e =>
-    e.Estado_Proceso === 'Pendiente_Desbloqueo' || e.Estado_Proceso === 'Con_Pendientes'
+    e.Estado_Proceso === 'Pendiente_Desbloqueo' ||
+    (e.Estado_Proceso === 'Con_Pendientes' && e.Estado_Pago !== 'Pagado' && e.Estado_Pago !== 'Pagado_Manual')
   ).length;
   const bEst = document.getElementById('navBadgeEst');
   bEst.textContent = eCount;
@@ -264,7 +306,7 @@ function renderCaptureSubDrawer(subs) {
 }
 
 // ============================================================================
-// TAB 2: PENDIENTES — CLASIFICACIÓN INSTANTÁNEA + ENLACE DIRECTO A GMAIL
+// TAB 2: PENDIENTES — CLASIFICACIÓN INSTANTÁNEA + VISOR DE CORREO EXACTO
 // ============================================================================
 function renderPendientes() {
   const list = document.getElementById('pendientesList');
@@ -285,7 +327,6 @@ function renderPendientes() {
     const badgeClass = isFee ? 'danger' : (isIncome ? 'ok' : (tx.Estado_Conciliacion === 'Diferencia_Monto' ? 'warn' : ''));
     const badgeLabel = isFee ? 'CARGO OCULTO' : (isIncome ? 'DESDE AGUDELO' : (tx.Tipo_Operacion === 'Transferencia' ? 'TRANSFERENCIA' : 'PENDIENTE'));
     const horaClean = (tx.Hora && String(tx.Hora).indexOf('1899') === -1) ? (' ' + tx.Hora) : '';
-    const gmailUrl = buildGmailLink(tx.ID_Gmail);
 
     card.innerHTML = `
       <div class="tx-head">
@@ -300,7 +341,7 @@ function renderPendientes() {
           <div class="tx-amt ${tx.Moneda === 'USD' ? 'usd' : (isIncome ? 'pos' : '')}">${isIncome ? '+' : ''}${fmtMoney(tx.Monto_Original, tx.Moneda)}</div>
           <div class="tx-actions">
             <span class="badge ${badgeClass}">${badgeLabel}</span>
-            ${gmailUrl ? `<a class="mini-link" href="${gmailUrl}" target="_blank" rel="noopener">📧 Correo</a>` : ''}
+            ${tx.ID_Gmail ? `<button class="mini-link" data-mail="${escapeHtml(tx.ID_Gmail)}">📧 Correo</button>` : ''}
           </div>
         </div>
       </div>
@@ -308,8 +349,10 @@ function renderPendientes() {
       <div class="sub-drawer hidden" id="sub-${tx.ID_Mov}"></div>
     `;
 
-    const grid = card.querySelector('.chip-grid');
+    const mailBtn = card.querySelector('[data-mail]');
+    if (mailBtn) mailBtn.onclick = () => openEmailViewer(mailBtn.dataset.mail);
 
+    const grid = card.querySelector('.chip-grid');
     if (isIncome) {
       const bReemb = document.createElement('button');
       bReemb.className = 'acct-btn sm';
@@ -356,7 +399,6 @@ function renderPendientes() {
         grid.appendChild(b);
       });
 
-      // Botón rápido para sacar Transferencias Internas o Pagos de TC fuera del Control de Gastos
       const bFlow = document.createElement('button');
       bFlow.className = 'acct-btn sm';
       bFlow.style.borderColor = 'var(--warn)'; bFlow.style.color = 'var(--warn-text)';
@@ -378,7 +420,6 @@ function classifyInstant(tx, cuenta, subcentro, moverAFlujos, cardEl) {
   state.data.pendientes = (state.data.pendientes || []).filter(m => m.ID_Mov !== tx.ID_Mov);
 
   if (moverAFlujos) {
-    // Quitar de Gastos Reales y agregar localmente a Flujos
     state.data.historial = (state.data.historial || []).filter(m => m.ID_Mov !== tx.ID_Mov);
     state.data.flujos = state.data.flujos || [];
     state.data.flujos.unshift({
@@ -394,7 +435,7 @@ function classifyInstant(tx, cuenta, subcentro, moverAFlujos, cardEl) {
     const histMatch = (state.data.historial || []).find(m => m.ID_Mov === tx.ID_Mov);
     const prop = tx.Propiedad_Fondo || 'Personal_Mixta';
     const esReemb = (cuenta && cuenta !== 'Personal (Ángel)' && prop === 'Personal_Mixta' &&
-      tx.Tipo_Operacion !== 'Ingreso_Reembolso' && tx.Tipo_Operacion !== 'Pago_TC') ? 'SI' : 'NO';
+      tx.Tipo_Operacion !== 'Ingreso_Reembolso' && tx.Tipo_Operacion !== 'Pago_TC' && tx.Tipo_Operacion !== 'Credito_Devolucion') ? 'SI' : 'NO';
     if (histMatch) {
       histMatch.Cuenta_Destino = cuenta;
       histMatch.Subcentro = subcentro || '';
@@ -463,7 +504,7 @@ function recomputeLocalReembolsos() {
 }
 
 // ============================================================================
-// TAB 3: MOVIMIENTOS — FILTROS + ORDEN + GRÁFICOS VISUALES + FLUJOS SEPARADOS
+// TAB 3: MOVIMIENTOS — FILTROS, ORDEN, GRÁFICOS Y CRÉDITOS/DEVOLUCIONES
 // ============================================================================
 function getPresetDateRange(preset) {
   const now = new Date();
@@ -484,15 +525,11 @@ function updateHistorySubFilter() {
   if (subs.length) {
     const prev = subSel.value;
     subSel.innerHTML = `<option value="">Todas (${ctaName === 'Agudelo Construcciones' ? 'Proyectos' : 'Subcuentas'})</option>`;
-    subs.forEach(s => {
-      const opt = document.createElement('option');
-      opt.value = s; opt.textContent = s; subSel.appendChild(opt);
-    });
+    subs.forEach(s => { const opt = document.createElement('option'); opt.value = s; opt.textContent = s; subSel.appendChild(opt); });
     subSel.value = subs.includes(prev) ? prev : '';
     subSel.classList.remove('hidden');
   } else {
-    subSel.value = '';
-    subSel.classList.add('hidden');
+    subSel.value = ''; subSel.classList.add('hidden');
   }
 }
 
@@ -509,7 +546,7 @@ function sortList(arr, sortKey, dateField, amtField, nameField) {
     if (sortKey === 'monto_desc') return ab - aa;
     if (sortKey === 'monto_asc') return aa - ab;
     if (sortKey === 'nombre_asc') return na.localeCompare(nb);
-    return db.localeCompare(da); // fecha_desc default
+    return db.localeCompare(da);
   });
   return copy;
 }
@@ -537,6 +574,7 @@ function renderMovimientos() {
     return true;
   });
 
+  // Los créditos/devoluciones tienen monto negativo, así que restan correctamente del gasto neto
   let sumDop = 0, sumUsd = 0;
   filtered.forEach(m => {
     if (m.Tipo_Operacion === 'Ingreso_Reembolso') return;
@@ -545,7 +583,7 @@ function renderMovimientos() {
     else sumDop += amt;
   });
 
-  document.getElementById('histCountLabel').textContent = `Gastos DOP (${filtered.length} mov.)`;
+  document.getElementById('histCountLabel').textContent = `Neto DOP (${filtered.length} mov.)`;
   document.getElementById('histSumDop').textContent = fmtMoney(sumDop, 'DOP');
   document.getElementById('histSumUsd').textContent = fmtMoney(sumUsd, 'USD');
 
@@ -553,20 +591,21 @@ function renderMovimientos() {
 
   const sorted = sortList(filtered, orden, 'Fecha_Consumo', 'Monto_Original', 'Comercio_Limpio');
   if (!sorted.length) {
-    listEl.innerHTML = '<div class="card topbar-sub" style="text-align:center;">No hay gastos con esos filtros.</div>';
+    listEl.innerHTML = '<div class="card topbar-sub" style="text-align:center;">No hay movimientos con esos filtros.</div>';
     return;
   }
 
   listEl.innerHTML = '';
   sorted.slice(0, 150).forEach(tx => {
+    const isCredit = tx.Tipo_Operacion === 'Credito_Devolucion' || (parseFloat(tx.Monto_Original) < 0);
     const card = document.createElement('div');
-    card.className = 'tx-card';
+    card.className = 'tx-card' + (isCredit ? ' credit-row' : '');
     const horaClean = (tx.Hora && String(tx.Hora).indexOf('1899') === -1) ? (' ' + tx.Hora) : '';
-    const gmailUrl = buildGmailLink(tx.ID_Gmail);
     const cuentaTag = tx.Cuenta_Destino
       ? `<span class="badge info">${escapeHtml(tx.Cuenta_Destino.replace(' Construcciones',''))}</span>`
       : `<span class="badge warn">Sin asignar</span>`;
     const subTag = tx.Subcentro ? ` <span class="badge ok">${escapeHtml(tx.Subcentro)}</span>` : '';
+    const creditTag = isCredit ? ` <span class="badge ok">CRÉDITO / DEVOLUCIÓN</span>` : '';
     const reembTag = tx.Es_Reembolsable === 'SI'
       ? ` <span class="badge ${tx.Estado_Reembolso === 'Reembolsado' ? 'ok' : 'warn'}">${tx.Estado_Reembolso === 'Reembolsado' ? 'Reembolsado' : 'Por reembolsar'}</span>` : '';
 
@@ -578,26 +617,25 @@ function renderMovimientos() {
             ${escapeHtml(tx.Fecha_Consumo)}${escapeHtml(horaClean)} · ${escapeHtml(tx.Origen_Fondo)}
             ${tx.Notas ? '<br/><i>' + escapeHtml(tx.Notas) + '</i>' : ''}
           </div>
-          <div>${cuentaTag}${subTag}${reembTag}</div>
+          <div>${cuentaTag}${subTag}${creditTag}${reembTag}</div>
         </div>
         <div style="text-align:right;">
-          <div class="tx-amt ${tx.Moneda === 'USD' ? 'usd' : ''}">${fmtMoney(tx.Monto_Original, tx.Moneda)}</div>
+          <div class="tx-amt ${isCredit ? 'pos' : (tx.Moneda === 'USD' ? 'usd' : '')}">${fmtMoney(tx.Monto_Original, tx.Moneda)}</div>
           <div class="tx-actions">
-            ${gmailUrl ? `<a class="mini-link" href="${gmailUrl}" target="_blank" rel="noopener" title="Ver correo en Gmail">📧</a>` : ''}
+            ${tx.ID_Gmail ? `<button class="mini-link" data-mail="${escapeHtml(tx.ID_Gmail)}" title="Ver correo original">📧</button>` : ''}
             ${tx.URL_Recibo_Drive ? `<a class="mini-link" href="${tx.URL_Recibo_Drive}" target="_blank" title="Ver recibo">🧾</a>` : ''}
             <button class="mini-link" data-edit="1" title="Editar">✏️</button>
           </div>
         </div>
       </div>
     `;
+    const mBtn = card.querySelector('[data-mail]');
+    if (mBtn) mBtn.onclick = () => openEmailViewer(mBtn.dataset.mail);
     card.querySelector('[data-edit="1"]').onclick = () => openEditModal(tx);
     listEl.appendChild(card);
   });
 }
 
-/**
- * Gráfico interactivo Donut SVG + Barras por Cuenta o Subcuenta (si hay cuenta seleccionada)
- */
 function renderDistributionChart(items, selectedCuenta) {
   const titleEl = document.getElementById('chartTitle');
   const bodyEl = document.getElementById('chartBody');
@@ -614,24 +652,23 @@ function renderDistributionChart(items, selectedCuenta) {
     if (m.Tipo_Operacion === 'Ingreso_Reembolso') return;
     if (String(m.Moneda || 'DOP').toUpperCase() !== mon) return;
     const amt = parseFloat(m.Monto_Original) || 0;
-    if (amt <= 0) return;
     const key = groupBySub
       ? (m.Subcentro || 'Sin subcuenta')
       : (m.Cuenta_Destino ? m.Cuenta_Destino.replace(' Construcciones', '') : 'Sin asignar');
     totals[key] = (totals[key] || 0) + amt;
-    grandTotal += amt;
   });
 
-  const entries = Object.entries(totals).sort((a, b) => b[1] - a[1]);
+  const entries = Object.entries(totals).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  grandTotal = entries.reduce((acc, [, v]) => acc + v, 0);
+
   if (!entries.length || grandTotal <= 0) {
-    bodyEl.innerHTML = `<div class="topbar-sub" style="text-align:center; padding:10px 0;">Sin gastos en ${mon} para graficar en este período.</div>`;
+    bodyEl.innerHTML = `<div class="topbar-sub" style="text-align:center; padding:10px 0;">Sin gastos netos en ${mon} para graficar en este período.</div>`;
     return;
   }
 
-  // Construir Donut SVG puro (ultra rápido y nítido en modo claro/oscuro)
   const r = 46, cx = 63, cy = 63, circ = 2 * Math.PI * r;
   let offset = 0;
-  const circles = entries.slice(0, 8).map(([name, val], idx) => {
+  const circles = entries.slice(0, 8).map(([, val], idx) => {
     const pct = val / grandTotal;
     const dash = Math.max(pct * circ, 1.5);
     const color = CHART_COLORS[idx % CHART_COLORS.length];
@@ -662,7 +699,7 @@ function renderDistributionChart(items, selectedCuenta) {
           ${circles}
         </svg>
         <div class="donut-center">
-          <small>Total ${mon}</small>
+          <small>Neto ${mon}</small>
           <strong>${mon === 'USD' ? '$' : 'RD$'}${grandTotal >= 1000 ? (grandTotal/1000).toFixed(1) + 'k' : grandTotal.toFixed(0)}</strong>
         </div>
       </div>
@@ -670,24 +707,16 @@ function renderDistributionChart(items, selectedCuenta) {
     </div>
   `;
 
-  // Tocar una barra filtra directamente por esa subcuenta o cuenta
   bodyEl.querySelectorAll('.bar-row').forEach(row => {
     row.onclick = () => {
       const k = row.dataset.chartKey;
       if (groupBySub) {
         const subSel = document.getElementById('fltSubcentro');
-        if ([...subSel.options].some(o => o.value === k)) {
-          subSel.value = (subSel.value === k) ? '' : k;
-          renderMovimientos();
-        }
+        if ([...subSel.options].some(o => o.value === k)) { subSel.value = (subSel.value === k) ? '' : k; renderMovimientos(); }
       } else {
         const ctaSel = document.getElementById('fltCuenta');
         const found = getCuentasList().find(c => c.Nombre.replace(' Construcciones', '') === k);
-        if (found) {
-          ctaSel.value = found.Nombre;
-          updateHistorySubFilter();
-          renderMovimientos();
-        }
+        if (found) { ctaSel.value = found.Nombre; updateHistorySubFilter(); renderMovimientos(); }
       }
     };
   });
@@ -721,7 +750,6 @@ function renderFlujos() {
     const card = document.createElement('div');
     card.className = 'tx-card';
     const horaClean = (f.Hora && String(f.Hora).indexOf('1899') === -1) ? (' ' + f.Hora) : '';
-    const gmailUrl = buildGmailLink(f.ID_Gmail);
     const labelMap = { Pago_TC: 'PAGO TARJETA', Transferencia_Interna: 'ENTRE CUENTAS', Retiro_ATM: 'RETIRO ATM' };
     const badgeCls = f.Tipo_Flujo === 'Pago_TC' ? 'ok' : (f.Tipo_Flujo === 'Retiro_ATM' ? 'warn' : 'info');
     const ruta = (f.Banco_Origen || f.Producto_Origen) && (f.Banco_Destino || f.Producto_Destino)
@@ -742,11 +770,13 @@ function renderFlujos() {
         <div style="text-align:right;">
           <div class="tx-amt ${f.Moneda === 'USD' ? 'usd' : ''}">${fmtMoney(f.Monto, f.Moneda)}</div>
           <div class="tx-actions">
-            ${gmailUrl ? `<a class="mini-link" href="${gmailUrl}" target="_blank" rel="noopener">📧 Correo</a>` : ''}
+            ${f.ID_Gmail ? `<button class="mini-link" data-mail="${escapeHtml(f.ID_Gmail)}">📧 Correo</button>` : ''}
           </div>
         </div>
       </div>
     `;
+    const mBtn = card.querySelector('[data-mail]');
+    if (mBtn) mBtn.onclick = () => openEmailViewer(mBtn.dataset.mail);
     listEl.appendChild(card);
   });
 }
@@ -757,11 +787,7 @@ function openEditModal(tx) {
     `${tx.Comercio_Limpio || tx.Comercio_Banco} · ${fmtMoney(tx.Monto_Original, tx.Moneda)} (${tx.Fecha_Consumo})`;
   const selCta = document.getElementById('editCuenta');
   selCta.innerHTML = '';
-  getCuentasList().forEach(c => {
-    const opt = document.createElement('option');
-    opt.value = c.Nombre; opt.textContent = c.Nombre;
-    selCta.appendChild(opt);
-  });
+  getCuentasList().forEach(c => { const opt = document.createElement('option'); opt.value = c.Nombre; opt.textContent = c.Nombre; selCta.appendChild(opt); });
   selCta.value = tx.Cuenta_Destino || getCuentasList()[0].Nombre;
   populateEditSubcentro(selCta.value, tx.Subcentro || '');
   document.getElementById('editNota').value = tx.Notas || '';
@@ -775,15 +801,12 @@ function populateEditSubcentro(cuentaName, selectedVal) {
   if (subs.length) {
     sel.innerHTML = '<option value="">(Sin subcuenta)</option>';
     subs.forEach(s => { const opt = document.createElement('option'); opt.value = s; opt.textContent = s; sel.appendChild(opt); });
-    sel.value = selectedVal || '';
-    wrap.classList.remove('hidden');
-  } else {
-    sel.innerHTML = ''; wrap.classList.add('hidden');
-  }
+    sel.value = selectedVal || ''; wrap.classList.remove('hidden');
+  } else { sel.innerHTML = ''; wrap.classList.add('hidden'); }
 }
 
 // ============================================================================
-// TAB 4: ESTADOS DE CUENTA PDF (DESBLOQUEO LOCAL EN CASCADA)
+// TAB 4: ESTADOS DE CUENTA PDF (ESTADO DE PAGO REAL + CUADRE DÉBITO/CRÉDITO)
 // ============================================================================
 function renderEstados() {
   const wrap = document.getElementById('estadosList');
@@ -799,28 +822,78 @@ function renderEstados() {
     card.className = 'card';
     const isPending = st.Estado_Proceso === 'Pendiente_Desbloqueo';
     const badgeCls = st.Estado_Proceso === 'Conciliado_100' ? 'ok' : (isPending ? 'warn' : 'danger');
-    const gmailUrl = buildGmailLink(st.ID_Gmail);
+
+    // Franja clara de Estado de Pago (detectado automáticamente desde 8_Flujos_y_Pagos_TC)
+    const estPago = String(st.Estado_Pago || 'Pendiente');
+    const totDop = parseFloat(st.Total_DOP) || 0;
+    const totUsd = parseFloat(st.Total_USD) || 0;
+    const pagDop = parseFloat(st.Pagado_DOP) || 0;
+    const pagUsd = parseFloat(st.Pagado_USD) || 0;
+    const restDop = Math.max(0, totDop - pagDop);
+    const restUsd = Math.max(0, totUsd - pagUsd);
+
+    let payHtml = '';
+    const isPaid = estPago === 'Pagado' || estPago === 'Pagado_Manual' || estPago === 'Sin_Deuda';
+    if (!isPending) {
+      if (isPaid) {
+        payHtml = `<div class="pay-strip paid">✅ <b>CORTE PAGADO · Sin deuda</b>${st.Fecha_Ultimo_Pago ? ' (Pagado ' + st.Fecha_Ultimo_Pago + ')' : ''}</div>`;
+      } else if (estPago === 'Pago_Parcial') {
+        payHtml = `<div class="pay-strip partial">⏳ <b>PAGO PARCIAL</b> · Pagado: ${fmtMoney(pagDop,'DOP')} / ${fmtMoney(pagUsd,'USD')}<br/><b>Resta por pagar:</b> ${fmtMoney(restDop,'DOP')} / ${fmtMoney(restUsd,'USD')}</div>`;
+      } else {
+        payHtml = `<div class="pay-strip unpaid">💳 <b>PENDIENTE DE PAGO</b> · Vence: ${st.Fecha_Limite_Pago || 'N/D'}</div>`;
+      }
+    }
+
+    const hasSavedReport = Boolean(st.Resumen_JSON);
     card.innerHTML = `
       <div class="row-between">
         <div>
           <div style="font-weight:700;">${escapeHtml(st.Banco)} · ${escapeHtml(st.Producto)} (*${st.Ultimos_4})</div>
-          <div class="topbar-sub">Recibido: ${st.Fecha_Correo} ${st.Fecha_Limite_Pago ? '· Vence: ' + st.Fecha_Limite_Pago : ''}</div>
+          <div class="topbar-sub">Corte: ${st.Fecha_Corte || st.Fecha_Correo} ${st.Fecha_Limite_Pago ? '· Vence: ' + st.Fecha_Limite_Pago : ''}</div>
         </div>
         <span class="badge ${badgeCls}">${st.Estado_Proceso}</span>
       </div>
-      ${st.Total_DOP || st.Total_USD ? `<div style="margin-top:8px; font-weight:700; font-size:0.9rem;">${fmtMoney(st.Total_DOP, 'DOP')} · ${fmtMoney(st.Total_USD, 'USD')}</div>` : ''}
-      ${!isPending ? `<div class="topbar-sub" style="margin-top:4px;">✅ Conciliadas: ${st.Conciliadas} · ⚠️ Faltantes: ${st.Faltantes} · 🚨 Cargos ocultos: ${st.Cargos_Ocultos}</div>` : ''}
-      <div class="capture-grid" style="margin-top:10px; margin-bottom:0;">
-        <button class="icon-btn" style="border-color:var(--accent); color:var(--accent-text);" data-action="audit">
-          ${isPending ? '🔓 Desbloquear y Auditar' : '↻ Re-auditar PDF'}
+      ${(totDop || totUsd) ? `<div style="margin-top:8px; font-weight:800; font-size:0.92rem;">Balance al corte: ${fmtMoney(totDop, 'DOP')} · ${fmtMoney(totUsd, 'USD')}</div>` : ''}
+      ${payHtml}
+      ${!isPending ? `<div class="topbar-sub" style="margin-top:6px;">✅ Conciliados: ${st.Conciliadas} · ⚠️ Faltantes: ${st.Faltantes} · 🚨 Ocultos: ${st.Cargos_Ocultos}</div>` : ''}
+      <div class="chip-grid" style="margin-top:10px;">
+        <button class="icon-btn" style="flex:1; border-color:var(--accent); color:var(--accent-text);" data-action="audit">
+          ${isPending ? '🔓 Desbloquear y Auditar' : '↻ Re-auditar'}
         </button>
-        <div style="display:flex; gap:6px;">
-          <a class="icon-btn" style="flex:1; text-align:center; text-decoration:none;" href="${st.URL_PDF_Drive}" target="_blank">PDF</a>
-          ${gmailUrl ? `<a class="icon-btn" style="text-decoration:none;" href="${gmailUrl}" target="_blank" rel="noopener">📧</a>` : ''}
-        </div>
+        ${hasSavedReport ? `<button class="icon-btn" data-action="viewReport">📊 Cuadre</button>` : ''}
+        ${(!isPending && !isPaid) ? `<button class="icon-btn" data-action="markPaid" title="Marcar pagado manualmente">✅ Pagado</button>` : ''}
+        <a class="icon-btn" style="text-decoration:none;" href="${st.URL_PDF_Drive}" target="_blank">PDF</a>
+        ${st.ID_Gmail ? `<button class="icon-btn" data-mail="${escapeHtml(st.ID_Gmail)}">📧</button>` : ''}
       </div>
     `;
+
     card.querySelector('[data-action="audit"]').onclick = () => runLocalPdfAudit(st);
+    const repBtn = card.querySelector('[data-action="viewReport"]');
+    if (repBtn) {
+      repBtn.onclick = () => {
+        try {
+          const parsedRes = JSON.parse(st.Resumen_JSON);
+          renderAuditReport(st, {
+            fechaCorte: st.Fecha_Corte, fechaLimitePago: st.Fecha_Limite_Pago,
+            totalDOP: st.Total_DOP, totalUSD: st.Total_USD, resumen: parsedRes
+          });
+          document.getElementById('statementAuditReport').scrollIntoView({ behavior: 'smooth' });
+        } catch (e) { toast('Re-audita este PDF para generar el cuadro detallado v1.3'); }
+      };
+    }
+    const paidBtn = card.querySelector('[data-action="markPaid"]');
+    if (paidBtn) {
+      paidBtn.onclick = async () => {
+        if (!confirm(`¿Marcar el corte ${st.Banco} *${st.Ultimos_4} como PAGADO sin deuda?`)) return;
+        try {
+          await apiCall('markStatementPaid', { idCorte: st.ID_Corte });
+          toast('Corte marcado como pagado');
+          await syncAll(true);
+        } catch (err) { toast(err.message); }
+      };
+    }
+    const mBtn = card.querySelector('[data-mail]');
+    if (mBtn) mBtn.onclick = () => openEmailViewer(mBtn.dataset.mail);
     wrap.appendChild(card);
   });
 }
@@ -873,7 +946,7 @@ async function runLocalPdfAudit(st) {
       saveLocalCfg({ [bankKey]: workingPwd });
     }
 
-    toast('PDF desbloqueado. Conciliando con Gemini 3.5...', 6000);
+    toast('PDF desbloqueado. Auditando débitos, créditos y cuadre matemático...', 7000);
     let fullText = '';
     for (let p = 1; p <= pdfDoc.numPages; p++) {
       const page = await pdfDoc.getPage(p);
@@ -886,7 +959,7 @@ async function runLocalPdfAudit(st) {
     });
 
     renderAuditReport(st, result);
-    toast('Conciliación del estado completada');
+    toast('Auditoría y cuadre matemático completados');
     await syncAll(true);
   } catch (err) {
     toast('Error auditando PDF: ' + err.message, 5500);
@@ -895,26 +968,59 @@ async function runLocalPdfAudit(st) {
 
 function renderAuditReport(st, res) {
   const box = document.getElementById('statementAuditReport');
-  const r = res.resumen;
-  const reimbHtml = (r.reembolsosCorte || []).map(x =>
-    `<li><b>${escapeHtml(x.empresa)}:</b> ${fmtMoney(x.dop, 'DOP')} · ${fmtMoney(x.usd, 'USD')} (${x.count} mov.)</li>`
-  ).join('') || '<li>Sin reembolsos empresariales en este corte.</li>';
+  const r = res.resumen || {};
+  const cDop = r.cuadre && r.cuadre.DOP;
+  const cUsd = r.cuadre && r.cuadre.USD;
+
+  let cuadreTable = '';
+  if (cDop && cUsd) {
+    const okAll = cDop.cuadraExacto && cUsd.cuadraExacto;
+    const statusStrip = okAll
+      ? `<div class="pay-strip paid" style="margin-bottom:8px;">✅ <b>CUADRE MATEMÁTICO EXACTO:</b> Lo que cobra el banco coincide con tus débitos menos créditos/devoluciones.</div>`
+      : `<div class="pay-strip unpaid" style="margin-bottom:8px;">⚠️ <b>DIFERENCIA DETECTADA:</b> DOP ${fmtMoney(cDop.diferencia,'DOP')} · USD ${fmtMoney(cUsd.diferencia,'USD')} — Revisar posibles cargos no identificados.</div>`;
+
+    cuadreTable = `
+      ${statusStrip}
+      <table class="audit-table">
+        <thead><tr><th>Concepto</th><th>DOP</th><th>USD</th></tr></thead>
+        <tbody>
+          <tr><td>Balance anterior</td><td>${fmtMoney(cDop.balanceAnterior,'DOP')}</td><td>${fmtMoney(cUsd.balanceAnterior,'USD')}</td></tr>
+          <tr><td>(-) Pagos del ciclo</td><td>-${fmtMoney(cDop.pagosPeriodo,'DOP')}</td><td>-${fmtMoney(cUsd.pagosPeriodo,'USD')}</td></tr>
+          <tr><td>(+) Consumos (Débitos)</td><td>${fmtMoney(cDop.debitos,'DOP')}</td><td>${fmtMoney(cUsd.debitos,'USD')}</td></tr>
+          <tr><td>(+) Cargos bancarios</td><td>${fmtMoney(cDop.cargosOcultos,'DOP')}</td><td>${fmtMoney(cUsd.cargosOcultos,'USD')}</td></tr>
+          <tr style="color:var(--accent-text);"><td>(-) Créditos / Devoluciones</td><td>-${fmtMoney(cDop.creditosDevoluciones,'DOP')}</td><td>-${fmtMoney(cUsd.creditosDevoluciones,'USD')}</td></tr>
+          <tr class="total-row"><td>Balance Calculado</td><td>${fmtMoney(cDop.calculado,'DOP')}</td><td>${fmtMoney(cUsd.calculado,'USD')}</td></tr>
+          <tr class="total-row"><td>Balance Cobrado Banco</td><td>${fmtMoney(cDop.cobradoBanco,'DOP')}</td><td>${fmtMoney(cUsd.cobradoBanco,'USD')}</td></tr>
+        </tbody>
+      </table>
+    `;
+  }
+
+  const creditosHtml = (r.creditosDetalle || []).map(c =>
+    `<li style="color:var(--accent-text);">${escapeHtml(c.comercio)}: <b>-${fmtMoney(c.monto, c.moneda)}</b> (${c.fecha || ''})</li>`
+  ).join('') || '<li class="topbar-sub">Sin devoluciones ni cashback en este corte.</li>';
 
   const ocultosHtml = (r.ocultosDetalle || []).map(o =>
-    `<li style="color:var(--danger-text);">${escapeHtml(o.comercio)}: ${fmtMoney(o.monto, o.moneda)}</li>`
+    `<li style="color:var(--danger-text);">${escapeHtml(o.comercio)}: <b>${fmtMoney(o.monto, o.moneda)}</b></li>`
   ).join('') || '<li style="color:var(--accent-text);">Ningún cargo oculto detectado.</li>';
 
+  const reimbHtml = (r.reembolsosCorte || []).map(x =>
+    `<li><b>${escapeHtml(x.empresa)}:</b> ${fmtMoney(x.dop, 'DOP')} · ${fmtMoney(x.usd, 'USD')} (${x.count} mov.)</li>`
+  ).join('') || '<li class="topbar-sub">Sin reembolsos empresariales en este corte.</li>';
+
   box.innerHTML = `
-    <div class="card-title">Resultado Auditoría · ${escapeHtml(st.Banco)} *${st.Ultimos_4}</div>
-    <div style="font-size:0.88rem; line-height:1.5;">
+    <div class="card-title">Auditoría y Cuadre · ${escapeHtml(st.Banco)} *${st.Ultimos_4}</div>
+    <div style="font-size:0.84rem; line-height:1.45;">
       <b>Corte:</b> ${res.fechaCorte || '-'} · <b>Vence:</b> ${res.fechaLimitePago || '-'}<br/>
-      <b>Total:</b> ${fmtMoney(res.totalDOP, 'DOP')} / ${fmtMoney(res.totalUSD, 'USD')}<br/>
-      ✅ Conciliados: <b>${r.conciliadas}</b> · ⚠️ Faltantes a Pendientes: <b>${r.faltantes}</b> · 🚨 Cargos ocultos: <b>${r.cargosOcultos}</b>
+      ✅ Conciliados: <b>${r.conciliadas || 0}</b> · ⚠️ Faltantes a Pendientes: <b>${r.faltantes || 0}</b> · 💚 Créditos: <b>${r.creditosCount || 0}</b> · 🚨 Ocultos: <b>${r.cargosOcultos || 0}</b>
+      ${cuadreTable}
       <div class="divider"></div>
-      <b>Desglose por empresa:</b>
-      <ul style="margin:6px 0; padding-left:18px;">${reimbHtml}</ul>
-      <b>Cargos bancarios / ocultos:</b>
+      <b>💚 Créditos / Devoluciones / Cashback (restan balance):</b>
+      <ul style="margin:6px 0; padding-left:18px;">${creditosHtml}</ul>
+      <b>🚨 Cargos bancarios / ocultos:</b>
       <ul style="margin:6px 0; padding-left:18px;">${ocultosHtml}</ul>
+      <b>🏢 Desglose por empresa (reembolsos):</b>
+      <ul style="margin:6px 0; padding-left:18px;">${reimbHtml}</ul>
     </div>
   `;
   box.classList.remove('hidden');
@@ -1037,7 +1143,7 @@ function switchTab(tabName) {
 document.addEventListener('DOMContentLoaded', () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
 
-  // Inicializar tema (Auto / Claro / Oscuro) + escuchar cambio del teléfono en vivo
+  // Tema
   applyTheme(state.cfg.theme || 'auto');
   window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
     if ((state.cfg.theme || 'auto') === 'auto') applyTheme('auto');
@@ -1046,6 +1152,16 @@ document.addEventListener('DOMContentLoaded', () => {
   document.querySelectorAll('#themeSelectorGrid button').forEach(btn => {
     btn.onclick = () => applyTheme(btn.dataset.themeVal);
   });
+
+  // Modal visor correo
+  document.getElementById('btnEmailClose').onclick = () => document.getElementById('emailModal').classList.add('hidden');
+  document.getElementById('btnEmailCopySearch').onclick = async () => {
+    if (!state.currentEmailSearchQuery) return;
+    try {
+      await navigator.clipboard.writeText(state.currentEmailSearchQuery);
+      toast('Copiado. Pégalo en el buscador de la app de Gmail para abrirlo directo.');
+    } catch (e) { toast(state.currentEmailSearchQuery, 4500); }
+  };
 
   // Navegación
   document.querySelectorAll('.nav-btn').forEach(btn => { btn.onclick = () => switchTab(btn.dataset.tab); });
@@ -1198,7 +1314,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await apiCall('runScanNow', { days: 15, includeBeforeStart: true });
       state.data = res.init; renderAll();
-      toast(`Prueba lista: ${res.scan.alertasNuevas} gastos, ${res.scan.flujosSeparados} pagos/flujos, ${res.scan.paypalEnriquecidos} PayPal`);
+      toast(`Prueba lista: ${res.scan.alertasNuevas} gastos, ${res.scan.flujosSeparados} pagos/flujos`);
     } catch (err) { toast(err.message, 5000); }
   };
 

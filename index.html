@@ -358,6 +358,23 @@
     </div>
   </div>
 
+  
+  <!-- MODAL VISOR INSTANTÁNEO DE CORREO ORIGINAL (v1.3) -->
+  <div id="emailModal" class="modal-backdrop hidden">
+    <div class="modal-box wide">
+      <div class="row-between" style="margin-bottom:4px;">
+        <div style="font-weight:800; font-size:0.95rem;" id="emailModalSubj">Cargando correo...</div>
+        <button class="icon-btn" id="btnEmailClose" style="padding:4px 9px;">✕</button>
+      </div>
+      <div class="topbar-sub" id="emailModalMeta"></div>
+      <iframe id="emailFrame" class="email-frame" sandbox="allow-same-origin" title="Correo bancario"></iframe>
+      <div class="capture-grid" style="margin-bottom:0;">
+        <button class="btn-full secondary" id="btnEmailCopySearch" style="margin:0; font-size:0.8rem; padding:10px;">📋 Copiar ID búsqueda</button>
+        <a class="btn-full" id="btnEmailOpenGmail" href="#" target="_blank" rel="noopener" style="margin:0; text-align:center; text-decoration:none; font-size:0.8rem; padding:10px;">📧 Abrir en Gmail</a>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script src="./app.js"></script>
 </body>
