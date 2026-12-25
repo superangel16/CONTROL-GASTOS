@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="auto">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#0f172a" />
+  <meta name="theme-color" id="metaThemeColor" content="#0b1120" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./icon-192.png" />
@@ -19,7 +19,8 @@
         <div class="topbar-sub" id="syncStatus">Sin conectar · Toca ⚙️ Ajustes</div>
       </div>
       <div class="topbar-actions">
-        <button class="icon-btn" id="btnSyncTop">↻</button>
+        <button class="icon-btn" id="btnThemeQuick" title="Cambiar tema (Auto / Claro / Oscuro)">🌓</button>
+        <button class="icon-btn" id="btnSyncTop" title="Sincronizar">↻</button>
         <button class="icon-btn" id="btnSettingsTop" title="Ajustes">⚙️</button>
       </div>
     </header>
@@ -68,68 +69,124 @@
       <div id="aiResultCard" class="card hidden"></div>
     </main>
 
-    <!-- TAB 2: PENDIENTES DE GMAIL (CLASIFICACIÓN INSTANTÁNEA) -->
+    <!-- TAB 2: PENDIENTES DE GMAIL (CLASIFICACIÓN INSTANTÁNEA + ENLACE GMAIL) -->
     <main id="tab-pendientes" class="page">
       <div class="card">
         <div class="row-between">
           <div>
             <div style="font-weight:700;">Bandeja Gmail y Transferencias</div>
-            <div class="topbar-sub">Asignación instantánea · sin esperas</div>
+            <div class="topbar-sub">Asignación instantánea · 📧 abre el correo original</div>
           </div>
         </div>
         <div class="capture-grid" style="margin-top:10px; margin-bottom:0;">
           <button class="icon-btn" id="btnScan48">🔍 Barrido 48h</button>
-          <button class="icon-btn" id="btnScan15" style="border-color:#0ea5e9; color:#7dd3fc;">🧪 Prueba 15 días</button>
+          <button class="icon-btn" id="btnScan15" style="border-color:var(--accent-2); color:var(--accent-2-text);">🧪 Prueba 15 días</button>
         </div>
       </div>
       <div id="pendientesList"></div>
     </main>
 
-    <!-- TAB 3: MOVIMIENTOS / HISTORIAL FILTRABLE POR FECHA, CUENTA Y SUBCUENTA -->
+    <!-- TAB 3: MOVIMIENTOS (GASTOS CON GRÁFICOS + SECCIÓN APARTE ENTRE CUENTAS / PAGOS TC) -->
     <main id="tab-movimientos" class="page">
-      <div class="card">
-        <div class="card-title">Filtros de Transacciones</div>
-        <div class="chip-grid" id="datePresetGrid" style="margin-bottom:10px;">
-          <button class="acct-btn pill" data-preset="today">Hoy</button>
-          <button class="acct-btn pill" data-preset="7d">7 días</button>
-          <button class="acct-btn pill selected" data-preset="month">Este mes</button>
-          <button class="acct-btn pill" data-preset="prevmonth">Mes pasado</button>
-          <button class="acct-btn pill" data-preset="all">Todo</button>
-          <button class="acct-btn pill" data-preset="custom">Fechas</button>
-        </div>
-
-        <div id="customDateWrap" class="capture-grid hidden" style="margin-bottom:8px;">
-          <div>
-            <label class="topbar-sub">Desde:</label>
-            <input class="input" id="fltDesde" type="date" style="margin:2px 0 0;" />
-          </div>
-          <div>
-            <label class="topbar-sub">Hasta:</label>
-            <input class="input" id="fltHasta" type="date" style="margin:2px 0 0;" />
-          </div>
-        </div>
-
-        <select id="fltCuenta">
-          <option value="">Todas las cuentas</option>
-        </select>
-        <select id="fltSubcentro" class="hidden">
-          <option value="">Todas las subcuentas / proyectos</option>
-        </select>
-        <input class="input" id="fltBuscar" type="search" placeholder="Buscar comercio, nota o tarjeta..." style="margin-bottom:0;" />
+      <div class="segmented">
+        <button class="seg-btn active" id="segGastos">💸 Gastos Reales</button>
+        <button class="seg-btn" id="segFlujos">⇄ Entre Cuentas / TC</button>
       </div>
 
-      <div class="kpi-row">
-        <div class="kpi">
-          <div class="kpi-label" id="histCountLabel">Total DOP (0 mov.)</div>
-          <div class="kpi-val" id="histSumDop">RD$ 0.00</div>
+      <!-- SUB-VISTA A: GASTOS REALES -->
+      <div id="viewGastos">
+        <div class="card">
+          <div class="card-title">Filtros y Orden</div>
+          <div class="chip-grid" id="datePresetGrid" style="margin-bottom:10px;">
+            <button class="acct-btn pill" data-preset="today">Hoy</button>
+            <button class="acct-btn pill" data-preset="7d">7 días</button>
+            <button class="acct-btn pill selected" data-preset="month">Este mes</button>
+            <button class="acct-btn pill" data-preset="prevmonth">Mes pasado</button>
+            <button class="acct-btn pill" data-preset="all">Todo</button>
+            <button class="acct-btn pill" data-preset="custom">Fechas</button>
+          </div>
+
+          <div id="customDateWrap" class="capture-grid hidden" style="margin-bottom:8px;">
+            <div>
+              <label class="topbar-sub">Desde:</label>
+              <input class="input" id="fltDesde" type="date" style="margin:2px 0 0;" />
+            </div>
+            <div>
+              <label class="topbar-sub">Hasta:</label>
+              <input class="input" id="fltHasta" type="date" style="margin:2px 0 0;" />
+            </div>
+          </div>
+
+          <div class="capture-grid" style="margin-bottom:0;">
+            <select id="fltCuenta" style="margin-bottom:8px;">
+              <option value="">Todas las cuentas</option>
+            </select>
+            <select id="fltOrden" style="margin-bottom:8px;">
+              <option value="fecha_desc">Fecha: Reciente → Antigua</option>
+              <option value="fecha_asc">Fecha: Antigua → Reciente</option>
+              <option value="monto_desc">Monto: Mayor → Menor</option>
+              <option value="monto_asc">Monto: Menor → Mayor</option>
+              <option value="nombre_asc">Comercio: A → Z</option>
+            </select>
+          </div>
+
+          <select id="fltSubcentro" class="hidden">
+            <option value="">Todas las subcuentas / proyectos</option>
+          </select>
+          <input class="input" id="fltBuscar" type="search" placeholder="Buscar comercio, nota o tarjeta..." style="margin-bottom:0;" />
         </div>
-        <div class="kpi">
-          <div class="kpi-label">Total USD</div>
-          <div class="kpi-val" id="histSumUsd" style="color:#38bdf8;">US$ 0.00</div>
+
+        <div class="kpi-row">
+          <div class="kpi">
+            <div class="kpi-label" id="histCountLabel">Gastos DOP (0 mov.)</div>
+            <div class="kpi-val" id="histSumDop">RD$ 0.00</div>
+          </div>
+          <div class="kpi">
+            <div class="kpi-label">Gastos USD</div>
+            <div class="kpi-val" id="histSumUsd" style="color:var(--usd-text);">US$ 0.00</div>
+          </div>
         </div>
+
+        <!-- GRÁFICO VISUAL POR CUENTA / SUBCUENTA -->
+        <div class="card" id="chartCard">
+          <div class="row-between" style="margin-bottom:10px;">
+            <div class="card-title" id="chartTitle" style="margin:0;">Distribución por Cuenta</div>
+            <div class="chip-grid" style="gap:4px;">
+              <button class="acct-btn pill selected" id="chartMonDop" style="padding:4px 9px;">DOP</button>
+              <button class="acct-btn pill" id="chartMonUsd" style="padding:4px 9px;">USD</button>
+            </div>
+          </div>
+          <div id="chartBody"></div>
+        </div>
+
+        <div id="movimientosList"></div>
       </div>
 
-      <div id="movimientosList"></div>
+      <!-- SUB-VISTA B: ENTRE CUENTAS Y PAGOS DE TARJETA (NO DUPLICAN GASTOS) -->
+      <div id="viewFlujos" class="hidden">
+        <div class="card">
+          <div class="card-title">Movimientos Entre Cuentas y Pagos de Tarjeta</div>
+          <div class="topbar-sub" style="margin-bottom:10px;">
+            Registrados aparte para auditar flujos de banco a banco y cumplimiento de tarjetas sin duplicar tus gastos.
+          </div>
+          <div class="capture-grid" style="margin-bottom:0;">
+            <select id="fltFlujoTipo" style="margin-bottom:8px;">
+              <option value="">Todos los tipos</option>
+              <option value="Pago_TC">Pagos de Tarjeta (TC)</option>
+              <option value="Transferencia_Interna">Entre Cuentas Propias</option>
+              <option value="Retiro_ATM">Retiros ATM a Efectivo</option>
+            </select>
+            <select id="fltFlujoOrden" style="margin-bottom:8px;">
+              <option value="fecha_desc">Fecha: Reciente → Antigua</option>
+              <option value="fecha_asc">Fecha: Antigua → Reciente</option>
+              <option value="monto_desc">Monto: Mayor → Menor</option>
+              <option value="monto_asc">Monto: Menor → Mayor</option>
+            </select>
+          </div>
+          <input class="input" id="fltFlujoBuscar" type="search" placeholder="Buscar banco origen, destino o tarjeta..." style="margin-bottom:0;" />
+        </div>
+        <div id="flujosList"></div>
+      </div>
     </main>
 
     <!-- TAB 4: ESTADOS DE CUENTA PDF (DESBLOQUEO AUTOMÁTICO LOCAL) -->
@@ -137,7 +194,7 @@
       <div class="card">
         <div style="font-weight:700;">Conciliador de Estados PDF</div>
         <div class="topbar-sub" style="margin-top:4px;">
-          Prueba automáticamente sin clave → tu Cédula → tu RNC en tu teléfono (tus claves nunca salen del dispositivo).
+          Desbloqueo automático en tu teléfono (sin clave → Cédula → RNC) y auditoría con Gemini 3.5 Flash-Lite.
         </div>
       </div>
       <div id="estadosList"></div>
@@ -149,11 +206,11 @@
       <div class="kpi-row">
         <div class="kpi">
           <div class="kpi-label">Efectivo en mano (DOP)</div>
-          <div class="kpi-val" id="kpiCash" style="color:#34d399;">RD$ 0.00</div>
+          <div class="kpi-val" id="kpiCash" style="color:var(--accent-text);">RD$ 0.00</div>
         </div>
         <div class="kpi">
           <div class="kpi-label">Pendientes Gmail</div>
-          <div class="kpi-val" id="kpiPending" style="color:#fbbf24;">0</div>
+          <div class="kpi-val" id="kpiPending" style="color:var(--warn-text);">0</div>
         </div>
       </div>
 
@@ -179,14 +236,25 @@
       </div>
     </main>
 
-    <!-- PANTALLA AJUSTES (ACCESIBLE DESDE ⚙️ ARRIBA) -->
+    <!-- PANTALLA AJUSTES -->
     <main id="tab-ajustes" class="page">
+      <div class="card">
+        <div class="card-title">Apariencia (Modo Claro / Oscuro)</div>
+        <div class="chip-grid" id="themeSelectorGrid">
+          <button class="acct-btn sm" data-theme-val="auto">🌓 Automático (Teléfono)</button>
+          <button class="acct-btn sm" data-theme-val="light">☀️ Modo Claro</button>
+          <button class="acct-btn sm" data-theme-val="dark">🌙 Modo Oscuro</button>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-title">Conexión con Google Apps Script</div>
         <input class="input" id="cfgUrl" type="url" placeholder="URL Web App (https://script.google.com/macros/s/.../exec)" />
         <input class="input" id="cfgToken" type="password" placeholder="PWA_API_TOKEN generado en Sheets" />
         <label class="topbar-sub">Fecha oficial de inicio:</label>
         <input class="input" id="cfgStartDate" type="date" value="2026-12-25" />
+        <label class="topbar-sub">Modelo Gemini (actualizado):</label>
+        <input class="input" id="cfgGeminiModel" type="text" value="gemini-3.5-flash-lite" />
         <button class="btn-full" id="btnSaveConn">Guardar y Conectar</button>
       </div>
 
@@ -217,21 +285,28 @@
         <button class="btn-full secondary" id="btnAddAcct">Agregar Cuenta</button>
 
         <div class="divider"></div>
-        <div class="card-title">Agregar Nueva Tarjeta o Banco</div>
-        <input class="input" id="newProdBanco" type="text" placeholder="Banco (ej. BHD)" />
+        <div class="card-title">Agregar Nueva Tarjeta o Cuenta Bancaria</div>
+        <input class="input" id="newProdBanco" type="text" placeholder="Banco (ej. Banreservas)" />
         <div class="capture-grid" style="margin-bottom:0;">
-          <input class="input" id="newProdNombre" type="text" placeholder="Producto (ej. Visa)" style="margin:0;" />
+          <input class="input" id="newProdNombre" type="text" placeholder="Producto (ej. Ahorro)" style="margin:0;" />
           <input class="input" id="newProdU4" type="text" maxlength="4" placeholder="Últimos 4" style="margin:0;" />
         </div>
-        <select id="newProdProp" style="margin-top:8px;">
-          <option value="Personal_Mixta">Personal / Mixta (Genera reembolso)</option>
-          <option value="Empresa_100">100% Empresa (Sin reembolso)</option>
-        </select>
+        <div class="capture-grid" style="margin-top:8px; margin-bottom:0;">
+          <select id="newProdTipo" style="margin:0;">
+            <option value="TC">Tarjeta Crédito</option>
+            <option value="Cuenta">Cuenta Bancaria</option>
+            <option value="Debito">Tarjeta Débito</option>
+          </select>
+          <select id="newProdProp" style="margin:0;">
+            <option value="Personal_Mixta">Personal / Mixta</option>
+            <option value="Empresa_100">100% Empresa</option>
+          </select>
+        </div>
         <button class="btn-full secondary" id="btnAddProd">Agregar Producto</button>
       </div>
     </main>
 
-    <!-- NAVEGACIÓN INFERIOR (5 PESTAÑAS LIMPIAS) -->
+    <!-- NAVEGACIÓN INFERIOR -->
     <nav class="bottom-nav">
       <button class="nav-btn active" data-tab="captura"><span class="ico">➕</span><span>Capturar</span></button>
       <button class="nav-btn" data-tab="pendientes">
@@ -247,7 +322,7 @@
     </nav>
   </div>
 
-  <!-- MODAL PARA CLAVE DE PDF SOLO SI FALLA EL DESBLOQUEO AUTOMÁTICO -->
+  <!-- MODAL CLAVE PDF -->
   <div id="pwdModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div style="font-weight:800; font-size:1rem; margin-bottom:6px;">Clave requerida para este PDF</div>
@@ -260,7 +335,7 @@
     </div>
   </div>
 
-  <!-- MODAL PARA EDITAR / RECLASIFICAR CUALQUIER TRANSACCIÓN DESDE MOVIMIENTOS -->
+  <!-- MODAL EDITAR / MOVER TRANSACCIÓN -->
   <div id="editModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div style="font-weight:800; font-size:1rem; margin-bottom:4px;">Editar Transacción</div>
@@ -273,6 +348,9 @@
       </div>
       <label class="topbar-sub">Nota:</label>
       <input class="input" id="editNota" type="text" placeholder="Nota opcional..." />
+      <button class="btn-full secondary" id="btnEditMoveFlow" style="margin-top:2px; margin-bottom:8px; border-color:var(--warn); color:var(--warn-text);">
+        ⇄ Mover a Entre Cuentas / Pago TC (No es gasto)
+      </button>
       <div class="capture-grid" style="margin-bottom:0;">
         <button class="btn-full secondary" id="btnEditCancel" style="margin:0;">Cancelar</button>
         <button class="btn-full" id="btnEditSave" style="margin:0;">Guardar</button>
