@@ -9,7 +9,6 @@
   <link rel="icon" type="image/png" href="./icon-192.png" />
   <title>Control de Gastos & Auditoría</title>
   <link rel="stylesheet" href="./styles.css" />
-  <!-- PDF.js para desbloqueo LOCAL de estados de cuenta (claves nunca salen de tu teléfono) -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 </head>
 <body>
@@ -17,14 +16,17 @@
     <header class="topbar">
       <div>
         <h1>Control de Gastos</h1>
-        <div class="topbar-sub" id="syncStatus">Sin conectar · Configura en Ajustes</div>
+        <div class="topbar-sub" id="syncStatus">Sin conectar · Toca ⚙️ Ajustes</div>
       </div>
-      <button class="icon-btn" id="btnSyncTop">↻ Sincronizar</button>
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btnSyncTop">↻</button>
+        <button class="icon-btn" id="btnSettingsTop" title="Ajustes">⚙️</button>
+      </div>
     </header>
 
     <div id="dueBanner" class="alert-banner danger hidden"></div>
     <div id="setupBanner" class="alert-banner hidden">
-      Configura tu URL de Apps Script y Token en la pestaña <b>Ajustes</b> para activar la auditoría automática.
+      Configura tu URL de Apps Script y Token en <b>⚙️ Ajustes</b> (arriba a la derecha) para activar la auditoría.
     </div>
 
     <!-- TAB 1: CAPTURA RÁPIDA (5 SEGUNDOS) -->
@@ -50,22 +52,15 @@
         <select id="selOrigenFondo">
           <option value="">Origen del pago: Detectar automático (o Efectivo)</option>
           <option value="Efectivo">Efectivo en mano</option>
-          <option value="APAP Visa Infinite *5426">APAP Visa Infinite (*5426)</option>
-          <option value="APAP Visa Familiar *7033">APAP Visa Familiar (*7033)</option>
-          <option value="Promerica Platinum *1566">Promerica Platinum (*1566)</option>
-          <option value="Promerica Business *2690">Promerica Business (*2690)</option>
-          <option value="Banco Santa Cruz Gold *3736">Banco Santa Cruz Gold (*3736)</option>
-          <option value="Banco Popular Débito *7215">Banco Popular Débito (*7215)</option>
-          <option value="Transferencia Personal">Transferencia Bancaria Personal</option>
         </select>
       </div>
 
       <div class="card">
-        <div class="card-title">2. Toca la cuenta destino (envío rápido)</div>
+        <div class="card-title">2. Toca la cuenta destino</div>
         <div id="captureAccountsGrid" class="chip-grid"></div>
-        <div id="agudeloProjectDrawer" class="sub-drawer hidden">
-          <div class="card-title" style="margin-bottom:8px; color:#38bdf8;">Proyecto de Agudelo:</div>
-          <div id="agudeloProjectsGrid" class="chip-grid"></div>
+        <div id="captureSubDrawer" class="sub-drawer hidden">
+          <div id="captureSubTitle" class="card-title" style="margin-bottom:8px;">Subcuenta / Proyecto:</div>
+          <div id="captureSubGrid" class="chip-grid"></div>
         </div>
         <button class="btn-full" id="btnEnviarCaptura">Guardar y Analizar con IA</button>
       </div>
@@ -73,13 +68,13 @@
       <div id="aiResultCard" class="card hidden"></div>
     </main>
 
-    <!-- TAB 2: PENDIENTES DE GMAIL (48H + TRANSFERENCIAS) -->
+    <!-- TAB 2: PENDIENTES DE GMAIL (CLASIFICACIÓN INSTANTÁNEA) -->
     <main id="tab-pendientes" class="page">
       <div class="card">
         <div class="row-between">
           <div>
             <div style="font-weight:700;">Bandeja Gmail y Transferencias</div>
-            <div class="topbar-sub">Toca una cuenta para clasificar en 1 segundo</div>
+            <div class="topbar-sub">Asignación instantánea · sin esperas</div>
           </div>
         </div>
         <div class="capture-grid" style="margin-top:10px; margin-bottom:0;">
@@ -90,7 +85,54 @@
       <div id="pendientesList"></div>
     </main>
 
-    <!-- TAB 3: ESTADOS DE CUENTA PDF (DESBLOQUEO AUTOMÁTICO LOCAL) -->
+    <!-- TAB 3: MOVIMIENTOS / HISTORIAL FILTRABLE POR FECHA, CUENTA Y SUBCUENTA -->
+    <main id="tab-movimientos" class="page">
+      <div class="card">
+        <div class="card-title">Filtros de Transacciones</div>
+        <div class="chip-grid" id="datePresetGrid" style="margin-bottom:10px;">
+          <button class="acct-btn pill" data-preset="today">Hoy</button>
+          <button class="acct-btn pill" data-preset="7d">7 días</button>
+          <button class="acct-btn pill selected" data-preset="month">Este mes</button>
+          <button class="acct-btn pill" data-preset="prevmonth">Mes pasado</button>
+          <button class="acct-btn pill" data-preset="all">Todo</button>
+          <button class="acct-btn pill" data-preset="custom">Fechas</button>
+        </div>
+
+        <div id="customDateWrap" class="capture-grid hidden" style="margin-bottom:8px;">
+          <div>
+            <label class="topbar-sub">Desde:</label>
+            <input class="input" id="fltDesde" type="date" style="margin:2px 0 0;" />
+          </div>
+          <div>
+            <label class="topbar-sub">Hasta:</label>
+            <input class="input" id="fltHasta" type="date" style="margin:2px 0 0;" />
+          </div>
+        </div>
+
+        <select id="fltCuenta">
+          <option value="">Todas las cuentas</option>
+        </select>
+        <select id="fltSubcentro" class="hidden">
+          <option value="">Todas las subcuentas / proyectos</option>
+        </select>
+        <input class="input" id="fltBuscar" type="search" placeholder="Buscar comercio, nota o tarjeta..." style="margin-bottom:0;" />
+      </div>
+
+      <div class="kpi-row">
+        <div class="kpi">
+          <div class="kpi-label" id="histCountLabel">Total DOP (0 mov.)</div>
+          <div class="kpi-val" id="histSumDop">RD$ 0.00</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Total USD</div>
+          <div class="kpi-val" id="histSumUsd" style="color:#38bdf8;">US$ 0.00</div>
+        </div>
+      </div>
+
+      <div id="movimientosList"></div>
+    </main>
+
+    <!-- TAB 4: ESTADOS DE CUENTA PDF (DESBLOQUEO AUTOMÁTICO LOCAL) -->
     <main id="tab-estados" class="page">
       <div class="card">
         <div style="font-weight:700;">Conciliador de Estados PDF</div>
@@ -102,7 +144,7 @@
       <div id="statementAuditReport" class="card hidden"></div>
     </main>
 
-    <!-- TAB 4: RESUMEN, REEMBOLSOS, EFECTIVO Y CONSULTOR IA -->
+    <!-- TAB 5: RESUMEN, REEMBOLSOS, EFECTIVO Y CONSULTOR IA -->
     <main id="tab-resumen" class="page">
       <div class="kpi-row">
         <div class="kpi">
@@ -121,9 +163,7 @@
       </div>
 
       <div class="card">
-        <div class="row-between" style="margin-bottom:8px;">
-          <div class="card-title" style="margin:0;">Arqueo / Ajuste de Efectivo</div>
-        </div>
+        <div class="card-title">Arqueo / Ajuste de Efectivo</div>
         <div class="capture-grid" style="margin-bottom:0;">
           <input class="input" id="cashAmt" type="number" step="0.01" placeholder="Monto (+ / -)" style="margin:0;" />
           <input class="input" id="cashNote" type="text" placeholder="Concepto (ej. Arqueo)" style="margin:0;" />
@@ -133,13 +173,13 @@
 
       <div class="card">
         <div class="card-title">Consultar mis cuentas con IA</div>
-        <div id="chatOutput" class="chat-box">Pregunta lo que necesites sobre tus gastos, proyectos de Agudelo, préstamos o estados de cuenta.</div>
-        <input class="input" id="chatInput" type="text" placeholder="Ej: ¿Cuánto me debe Agudelo del proyecto East Town?" />
+        <div id="chatOutput" class="chat-box">Pregunta sobre gastos por cuenta, proyectos de Agudelo, subcuentas personales (comida, vehículo, etc.), préstamos o estados de cuenta.</div>
+        <input class="input" id="chatInput" type="text" placeholder="Ej: ¿Cuánto gasté en combustible y comida este mes?" />
         <button class="btn-full" id="btnAskAI">Consultar</button>
       </div>
     </main>
 
-    <!-- TAB 5: AJUSTES & ONBOARDING DINÁMICO -->
+    <!-- PANTALLA AJUSTES (ACCESIBLE DESDE ⚙️ ARRIBA) -->
     <main id="tab-ajustes" class="page">
       <div class="card">
         <div class="card-title">Conexión con Google Apps Script</div>
@@ -153,7 +193,7 @@
       <div class="card">
         <div class="card-title">Desbloqueo Automático de PDFs (Solo Local)</div>
         <div class="topbar-sub" style="margin-bottom:8px;">
-          Se guardan únicamente en la memoria de este teléfono para intentar abrir los estados de APAP, Promerica, Santa Cruz y Popular automáticamente.
+          Guardadas únicamente en tu teléfono para probar sin clave → Cédula → RNC automáticamente.
         </div>
         <input class="input" id="cfgCedula" type="password" placeholder="Tu Cédula (ej. 40212345678)" />
         <input class="input" id="cfgRnc" type="password" placeholder="RNC empresarial principal (opcional)" />
@@ -161,13 +201,19 @@
       </div>
 
       <div class="card">
+        <div class="card-title">Subcuentas Personales (separadas por coma)</div>
+        <textarea id="cfgPersonalSubs" rows="3" placeholder="Comida, Supermercado, Hijo/a, Regalos, Combustible, Vehículo..."></textarea>
+        <button class="btn-full secondary" id="btnSavePersonalSubs">Actualizar Subcuentas Personales</button>
+
+        <div class="divider"></div>
         <div class="card-title">Proyectos de Agudelo (separados por coma)</div>
         <textarea id="cfgAgudeloProjs" rows="2" placeholder="East Town, Aura Boulevard, Epic River..."></textarea>
-        <button class="btn-full secondary" id="btnSaveAgudeloProjs">Actualizar Proyectos</button>
+        <button class="btn-full secondary" id="btnSaveAgudeloProjs">Actualizar Proyectos Agudelo</button>
 
         <div class="divider"></div>
         <div class="card-title">Agregar Nueva Cuenta / Empresa</div>
         <input class="input" id="newAcctName" type="text" placeholder="Nombre (ej. BG Services)" />
+        <input class="input" id="newAcctSubs" type="text" placeholder="Subcuentas opcionales (separadas por coma)" />
         <button class="btn-full secondary" id="btnAddAcct">Agregar Cuenta</button>
 
         <div class="divider"></div>
@@ -185,19 +231,19 @@
       </div>
     </main>
 
-    <!-- NAVEGACIÓN INFERIOR -->
+    <!-- NAVEGACIÓN INFERIOR (5 PESTAÑAS LIMPIAS) -->
     <nav class="bottom-nav">
       <button class="nav-btn active" data-tab="captura"><span class="ico">➕</span><span>Capturar</span></button>
       <button class="nav-btn" data-tab="pendientes">
         <span class="ico">📥</span><span>Pendientes</span>
         <span id="navBadgePend" class="nav-badge hidden">0</span>
       </button>
+      <button class="nav-btn" data-tab="movimientos"><span class="ico">📋</span><span>Movimientos</span></button>
       <button class="nav-btn" data-tab="estados">
         <span class="ico">📄</span><span>Estados</span>
         <span id="navBadgeEst" class="nav-badge hidden">0</span>
       </button>
       <button class="nav-btn" data-tab="resumen"><span class="ico">📊</span><span>Resumen</span></button>
-      <button class="nav-btn" data-tab="ajustes"><span class="ico">⚙️</span><span>Ajustes</span></button>
     </nav>
   </div>
 
@@ -205,13 +251,31 @@
   <div id="pwdModal" class="modal-backdrop hidden">
     <div class="modal-box">
       <div style="font-weight:800; font-size:1rem; margin-bottom:6px;">Clave requerida para este PDF</div>
-      <div class="topbar-sub" id="pwdModalDesc" style="margin-bottom:12px;">
-        Probamos sin contraseña, con tu cédula y tu RNC. Ingresa la clave de este banco para desbloquearlo y guardarla localmente:
-      </div>
+      <div class="topbar-sub" id="pwdModalDesc" style="margin-bottom:12px;"></div>
       <input class="input" id="pwdModalInput" type="password" placeholder="Contraseña del estado PDF" />
       <div class="capture-grid" style="margin-bottom:0;">
         <button class="btn-full secondary" id="btnPwdCancel" style="margin:0;">Cancelar</button>
         <button class="btn-full" id="btnPwdConfirm" style="margin:0;">Desbloquear</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL PARA EDITAR / RECLASIFICAR CUALQUIER TRANSACCIÓN DESDE MOVIMIENTOS -->
+  <div id="editModal" class="modal-backdrop hidden">
+    <div class="modal-box">
+      <div style="font-weight:800; font-size:1rem; margin-bottom:4px;">Editar Transacción</div>
+      <div class="topbar-sub" id="editModalTitle" style="margin-bottom:12px;"></div>
+      <label class="topbar-sub">Cuenta:</label>
+      <select id="editCuenta"></select>
+      <div id="editSubWrap" class="hidden">
+        <label class="topbar-sub">Subcuenta / Proyecto:</label>
+        <select id="editSubcentro"></select>
+      </div>
+      <label class="topbar-sub">Nota:</label>
+      <input class="input" id="editNota" type="text" placeholder="Nota opcional..." />
+      <div class="capture-grid" style="margin-bottom:0;">
+        <button class="btn-full secondary" id="btnEditCancel" style="margin:0;">Cancelar</button>
+        <button class="btn-full" id="btnEditSave" style="margin:0;">Guardar</button>
       </div>
     </div>
   </div>

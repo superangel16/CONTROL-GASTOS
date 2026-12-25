@@ -7,26 +7,28 @@ const state = {
   cfg: loadLocalCfg(),
   data: null,
   selectedAccount: '',
-  selectedProject: '',
+  selectedSubcentro: '',
   capturedBase64: '',
-  pendingProjectPick: {},
   recognition: null,
-  isRecording: false
+  isRecording: false,
+  // Cola en segundo plano para clasificación instantánea (0 espera)
+  saveQueue: [],
+  flushingQueue: false,
+  flushTimer: null,
+  // Estado de filtros en pestaña Movimientos
+  histPreset: 'month',
+  editingTx: null
 };
 
 function loadLocalCfg() {
-  try {
-    return JSON.parse(localStorage.getItem(LS_KEY) || '{}');
-  } catch (e) {
-    return {};
-  }
+  try { return JSON.parse(localStorage.getItem(LS_KEY) || '{}'); } catch (e) { return {}; }
 }
 function saveLocalCfg(patch) {
   state.cfg = Object.assign({}, state.cfg, patch);
   localStorage.setItem(LS_KEY, JSON.stringify(state.cfg));
 }
 
-function toast(msg, ms = 3200) {
+function toast(msg, ms = 2600) {
   const el = document.getElementById('toast');
   el.textContent = msg;
   el.classList.remove('hidden');
@@ -40,12 +42,16 @@ function fmtMoney(n, mon = 'DOP') {
   return prefix + val.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+function setSyncStatus(txt) {
+  document.getElementById('syncStatus').textContent = txt;
+}
+
 // ============================================================================
-// COMUNICACIÓN CON GOOGLE APPS SCRIPT (CORS-FREE text/plain)
+// COMUNICACIÓN CON GOOGLE APPS SCRIPT
 // ============================================================================
 async function apiCall(action, payload = {}) {
   if (!state.cfg.url || !state.cfg.token) {
-    throw new Error('Configura tu URL y Token en la pestaña Ajustes.');
+    throw new Error('Configura tu URL y Token en ⚙️ Ajustes.');
   }
   const resp = await fetch(state.cfg.url, {
     method: 'POST',
@@ -64,36 +70,50 @@ async function syncAll(silent = false) {
     return;
   }
   document.getElementById('setupBanner').classList.add('hidden');
-  document.getElementById('syncStatus').textContent = 'Sincronizando...';
+  setSyncStatus('Sincronizando...');
   try {
     state.data = await apiCall('getInitData');
     renderAll();
     const t = new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' });
-    document.getElementById('syncStatus').textContent = 'En línea · Actualizado ' + t;
+    setSyncStatus('En línea · ' + t);
     if (!silent) toast('Datos actualizados');
   } catch (err) {
-    document.getElementById('syncStatus').textContent = 'Error de conexión';
+    setSyncStatus('Error de conexión');
     toast(err.message, 4500);
   }
 }
 
 // ============================================================================
-// RENDERIZADO GENERAL DE LA INTERFAZ
+// HELPERS DE CUENTAS Y SUBCUENTAS DINÁMICAS (AGUDELO + PERSONAL + OTRAS)
+// ============================================================================
+function getCuentasList() {
+  return (state.data && state.data.cuentas) || [
+    { ID_Cuenta: 'AGUDELO', Nombre: 'Agudelo Construcciones', Usa_Subcentro: 'SI', Subcentros_CSV: 'East Town,Aura Boulevard,Epic River,White Sands Ocean Villas,Hanna Loft,Sunset Garden,General' },
+    { ID_Cuenta: 'YORKIS', Nombre: 'Mudanza Yorkis', Usa_Subcentro: 'NO', Subcentros_CSV: '' },
+    { ID_Cuenta: 'BREA', Nombre: 'Transporte Brea', Usa_Subcentro: 'NO', Subcentros_CSV: '' },
+    { ID_Cuenta: 'PRESTAMOS', Nombre: 'Préstamos / Financiamiento', Usa_Subcentro: 'NO', Subcentros_CSV: '' },
+    { ID_Cuenta: 'PERSONAL', Nombre: 'Personal (Ángel)', Usa_Subcentro: 'SI', Subcentros_CSV: 'Comida,Supermercado,Hijo/a,Regalos,Combustible,Vehículo,Hogar / Servicios,Salud / Gym,Suscripciones,Entretenimiento,Otros' }
+  ];
+}
+
+function getSubcentrosForAccount(accountObj) {
+  if (!accountObj) return [];
+  if (accountObj.Usa_Subcentro !== 'SI' && !accountObj.Subcentros_CSV) return [];
+  return String(accountObj.Subcentros_CSV || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+
+function findAccountByName(name) {
+  return getCuentasList().find(c => c.Nombre === name) || null;
+}
+
+// ============================================================================
+// RENDERIZADO GENERAL
 // ============================================================================
 function renderAll() {
   if (!state.data) return;
   const d = state.data;
 
-  // Badges en navegación
-  const pCount = (d.pendientes || []).length;
-  const bPend = document.getElementById('navBadgePend');
-  bPend.textContent = pCount;
-  bPend.classList.toggle('hidden', pCount === 0);
-
-  const eCount = (d.estados || []).filter(e => e.Estado_Proceso === 'Pendiente_Desbloqueo' || e.Estado_Proceso === 'Con_Pendientes').length;
-  const bEst = document.getElementById('navBadgeEst');
-  bEst.textContent = eCount;
-  bEst.classList.toggle('hidden', eCount === 0);
+  updateBadgesAndKPIs();
 
   // Banner alertas vencimiento <= 3 días
   const dueBanner = document.getElementById('dueBanner');
@@ -118,45 +138,74 @@ function renderAll() {
   });
   selOrig.value = prevOrig;
 
+  // Selector de cuenta en Movimientos
+  const fltCuenta = document.getElementById('fltCuenta');
+  const prevFlt = fltCuenta.value;
+  fltCuenta.innerHTML = '<option value="">Todas las cuentas</option>';
+  getCuentasList().forEach(c => {
+    const opt = document.createElement('option');
+    opt.value = c.Nombre; opt.textContent = c.Nombre;
+    fltCuenta.appendChild(opt);
+  });
+  fltCuenta.value = prevFlt;
+  updateHistorySubFilter();
+
   renderCaptureAccounts();
   renderPendientes();
+  renderMovimientos();
   renderEstados();
   renderResumen();
 
-  // Cargar proyectos de Agudelo en Ajustes
-  const ag = (d.cuentas || []).find(c => c.ID_Cuenta === 'AGUDELO');
+  // Cargar ajustes dinámicos
+  const ag = getCuentasList().find(c => c.ID_Cuenta === 'AGUDELO');
   if (ag) document.getElementById('cfgAgudeloProjs').value = ag.Subcentros_CSV || '';
+  const per = getCuentasList().find(c => c.ID_Cuenta === 'PERSONAL');
+  if (per) document.getElementById('cfgPersonalSubs').value = per.Subcentros_CSV || '';
   if (d.fechaInicio) document.getElementById('cfgStartDate').value = d.fechaInicio;
 }
 
-function getAgudeloProjects() {
-  const ag = (state.data && state.data.cuentas || []).find(c => c.ID_Cuenta === 'AGUDELO');
-  return ag && ag.Subcentros_CSV ? ag.Subcentros_CSV.split(',').map(s => s.trim()).filter(Boolean) : ['General'];
+function updateBadgesAndKPIs() {
+  if (!state.data) return;
+  const pCount = (state.data.pendientes || []).length;
+  const bPend = document.getElementById('navBadgePend');
+  bPend.textContent = pCount;
+  bPend.classList.toggle('hidden', pCount === 0);
+
+  const eCount = (state.data.estados || []).filter(e =>
+    e.Estado_Proceso === 'Pendiente_Desbloqueo' || e.Estado_Proceso === 'Con_Pendientes'
+  ).length;
+  const bEst = document.getElementById('navBadgeEst');
+  bEst.textContent = eCount;
+  bEst.classList.toggle('hidden', eCount === 0);
+
+  document.getElementById('kpiPending').textContent = pCount;
+  document.getElementById('kpiCash').textContent = fmtMoney(state.data.saldoEfectivo, 'DOP');
 }
 
+// ============================================================================
+// TAB 1: CAPTURA RÁPIDA (CON SUBCUENTAS AGUDELO + PERSONAL)
+// ============================================================================
 function renderCaptureAccounts() {
   const grid = document.getElementById('captureAccountsGrid');
-  const cuentas = (state.data && state.data.cuentas) || [
-    { ID_Cuenta: 'AGUDELO', Nombre: 'Agudelo Construcciones', Usa_Subcentro: 'SI' },
-    { ID_Cuenta: 'YORKIS', Nombre: 'Mudanza Yorkis', Usa_Subcentro: 'NO' },
-    { ID_Cuenta: 'BREA', Nombre: 'Transporte Brea', Usa_Subcentro: 'NO' },
-    { ID_Cuenta: 'PRESTAMOS', Nombre: 'Préstamos / Financiamiento', Usa_Subcentro: 'NO' },
-    { ID_Cuenta: 'PERSONAL', Nombre: 'Personal (Ángel)', Usa_Subcentro: 'NO' }
-  ];
-
+  const cuentas = getCuentasList();
   grid.innerHTML = '';
+
   cuentas.forEach(c => {
     const btn = document.createElement('button');
     btn.className = 'acct-btn' + (state.selectedAccount === c.Nombre ? ' selected' : '');
     btn.textContent = c.Nombre;
     btn.onclick = () => {
       state.selectedAccount = c.Nombre;
-      state.selectedProject = '';
+      state.selectedSubcentro = '';
       renderCaptureAccounts();
-      const drawer = document.getElementById('agudeloProjectDrawer');
-      if (c.Usa_Subcentro === 'SI' || c.ID_Cuenta === 'AGUDELO') {
+      const subs = getSubcentrosForAccount(c);
+      const drawer = document.getElementById('captureSubDrawer');
+      if (subs.length) {
         drawer.classList.remove('hidden');
-        renderAgudeloDrawer();
+        drawer.classList.toggle('personal', c.ID_Cuenta === 'PERSONAL');
+        document.getElementById('captureSubTitle').textContent =
+          c.ID_Cuenta === 'AGUDELO' ? 'Proyecto de Agudelo:' : `Subcuenta de ${c.Nombre}:`;
+        renderCaptureSubDrawer(subs);
       } else {
         drawer.classList.add('hidden');
       }
@@ -165,21 +214,24 @@ function renderCaptureAccounts() {
   });
 }
 
-function renderAgudeloDrawer() {
-  const pGrid = document.getElementById('agudeloProjectsGrid');
+function renderCaptureSubDrawer(subs) {
+  const pGrid = document.getElementById('captureSubGrid');
   pGrid.innerHTML = '';
-  getAgudeloProjects().forEach(proj => {
+  subs.forEach(sub => {
     const btn = document.createElement('button');
-    btn.className = 'acct-btn sm' + (state.selectedProject === proj ? ' selected' : '');
-    btn.textContent = proj;
+    btn.className = 'acct-btn sm' + (state.selectedSubcentro === sub ? ' selected' : '');
+    btn.textContent = sub;
     btn.onclick = () => {
-      state.selectedProject = proj;
-      renderAgudeloDrawer();
+      state.selectedSubcentro = sub;
+      renderCaptureSubDrawer(subs);
     };
     pGrid.appendChild(btn);
   });
 }
 
+// ============================================================================
+// TAB 2: PENDIENTES — CLASIFICACIÓN ULTRARRÁPIDA (OPTIMISTIC UI + COLA)
+// ============================================================================
 function renderPendientes() {
   const list = document.getElementById('pendientesList');
   const items = (state.data && state.data.pendientes) || [];
@@ -188,28 +240,29 @@ function renderPendientes() {
     return;
   }
 
-  const cuentas = state.data.cuentas || [];
-  const projs = getAgudeloProjects();
+  const cuentas = getCuentasList();
   list.innerHTML = '';
 
   items.forEach(tx => {
     const isFee = tx.Estado_Conciliacion === 'Cargo_Oculto';
+    const isIncome = tx.Tipo_Operacion === 'Ingreso_Reembolso';
     const card = document.createElement('div');
-    card.className = 'tx-card' + (isFee ? ' fee' : '');
-    const badgeClass = isFee ? 'danger' : (tx.Estado_Conciliacion === 'Diferencia_Monto' ? 'warn' : '');
-    const badgeLabel = isFee ? 'CARGO OCULTO BANCO' : (tx.Tipo_Operacion === 'Transferencia' ? 'TRANSFERENCIA' : tx.Estado_Conciliacion);
+    card.className = 'tx-card' + (isFee ? ' fee' : (isIncome ? ' income' : ''));
+    const badgeClass = isFee ? 'danger' : (isIncome ? 'ok' : (tx.Estado_Conciliacion === 'Diferencia_Monto' ? 'warn' : ''));
+    const badgeLabel = isFee ? 'CARGO OCULTO' : (isIncome ? 'DESDE AGUDELO' : (tx.Tipo_Operacion === 'Transferencia' ? 'TRANSFERENCIA' : 'PENDIENTE'));
+    const horaClean = (tx.Hora && String(tx.Hora).indexOf('1899') === -1) ? (' ' + tx.Hora) : '';
 
     card.innerHTML = `
       <div class="tx-head">
         <div>
-          <div style="font-weight:700; font-size:0.96rem;">${escapeHtml(tx.Comercio_Limpio || tx.Comercio_Banco)}</div>
+          <div style="font-weight:700; font-size:0.95rem;">${escapeHtml(tx.Comercio_Limpio || tx.Comercio_Banco)}</div>
           <div class="tx-meta">
-            ${tx.Fecha_Consumo} ${tx.Hora || ''} · ${escapeHtml(tx.Origen_Fondo)}
+            ${escapeHtml(tx.Fecha_Consumo)}${escapeHtml(horaClean)} · ${escapeHtml(tx.Origen_Fondo)}
             ${tx.Notas ? '<br/><i>' + escapeHtml(tx.Notas) + '</i>' : ''}
           </div>
         </div>
         <div style="text-align:right;">
-          <div class="tx-amt ${tx.Moneda === 'USD' ? 'usd' : ''}">${fmtMoney(tx.Monto_Original, tx.Moneda)}</div>
+          <div class="tx-amt ${tx.Moneda === 'USD' ? 'usd' : (isIncome ? 'pos' : '')}">${isIncome ? '+' : ''}${fmtMoney(tx.Monto_Original, tx.Moneda)}</div>
           <span class="badge ${badgeClass}">${badgeLabel}</span>
         </div>
       </div>
@@ -218,63 +271,327 @@ function renderPendientes() {
     `;
 
     const grid = card.querySelector('.chip-grid');
-    cuentas.forEach(c => {
-      const b = document.createElement('button');
-      b.className = 'acct-btn sm';
-      b.textContent = c.Nombre.replace(' Construcciones', '').replace(' / Financiamiento', '');
-      b.onclick = () => {
-        if (c.Usa_Subcentro === 'SI' || c.ID_Cuenta === 'AGUDELO') {
-          const sub = card.querySelector('#sub-' + tx.ID_Mov);
-          sub.classList.remove('hidden');
-          sub.innerHTML = '<div class="topbar-sub" style="margin-bottom:6px; color:#38bdf8;">Elige proyecto Agudelo:</div><div class="chip-grid"></div>';
-          const sg = sub.querySelector('.chip-grid');
-          projs.forEach(pr => {
-            const pb = document.createElement('button');
-            pb.className = 'acct-btn sm';
-            pb.textContent = pr;
-            pb.onclick = () => classifyNow(tx.ID_Mov, c.Nombre, pr, false, card);
-            sg.appendChild(pb);
-          });
-        } else {
-          classifyNow(tx.ID_Mov, c.Nombre, '', false, card);
-        }
-      };
-      grid.appendChild(b);
-    });
 
-    if (tx.Tipo_Operacion === 'Transferencia') {
-      const bInt = document.createElement('button');
-      bInt.className = 'acct-btn sm';
-      bInt.style.borderColor = '#64748b';
-      bInt.textContent = '⇄ Propia / Ignorar';
-      bInt.onclick = () => classifyNow(tx.ID_Mov, '', '', true, card);
-      grid.appendChild(bInt);
+    if (isIncome) {
+      // Botones rápidos especiales para transferencias que vienen de Agudelo a Ángel
+      const bReemb = document.createElement('button');
+      bReemb.className = 'acct-btn sm';
+      bReemb.style.borderColor = '#10b981'; bReemb.style.color = '#6ee7b7';
+      bReemb.textContent = '✅ Es Reembolso Agudelo';
+      bReemb.onclick = () => classifyInstant(tx, 'Agudelo Construcciones', 'Reembolso Recibido', false, card);
+      grid.appendChild(bReemb);
+
+      const bSal = document.createElement('button');
+      bSal.className = 'acct-btn sm';
+      bSal.textContent = '💼 Pago / Ingreso Personal';
+      bSal.onclick = () => classifyInstant(tx, 'Personal (Ángel)', 'Ingreso', false, card);
+      grid.appendChild(bSal);
+
+      const bIgn = document.createElement('button');
+      bIgn.className = 'acct-btn sm';
+      bIgn.textContent = '⇄ Ignorar';
+      bIgn.onclick = () => classifyInstant(tx, '', '', true, card);
+      grid.appendChild(bIgn);
+    } else {
+      cuentas.forEach(c => {
+        const b = document.createElement('button');
+        b.className = 'acct-btn sm';
+        b.textContent = c.Nombre.replace(' Construcciones', '').replace(' / Financiamiento', '').replace(' (Ángel)', '');
+        b.onclick = () => {
+          const subs = getSubcentrosForAccount(c);
+          if (subs.length) {
+            const sub = card.querySelector('#sub-' + tx.ID_Mov);
+            sub.classList.remove('hidden');
+            sub.classList.toggle('personal', c.ID_Cuenta === 'PERSONAL');
+            sub.innerHTML = `<div class="topbar-sub" style="margin-bottom:6px; color:${c.ID_Cuenta === 'PERSONAL' ? '#6ee7b7' : '#38bdf8'};">${c.ID_Cuenta === 'AGUDELO' ? 'Proyecto Agudelo:' : 'Subcuenta Personal:'}</div><div class="chip-grid"></div>`;
+            const sg = sub.querySelector('.chip-grid');
+            subs.forEach(pr => {
+              const pb = document.createElement('button');
+              pb.className = 'acct-btn sm';
+              pb.textContent = pr;
+              pb.onclick = () => classifyInstant(tx, c.Nombre, pr, false, card);
+              sg.appendChild(pb);
+            });
+          } else {
+            classifyInstant(tx, c.Nombre, '', false, card);
+          }
+        };
+        grid.appendChild(b);
+      });
+
+      if (tx.Tipo_Operacion === 'Transferencia') {
+        const bInt = document.createElement('button');
+        bInt.className = 'acct-btn sm';
+        bInt.style.borderColor = '#64748b';
+        bInt.textContent = '⇄ Propia / Ignorar';
+        bInt.onclick = () => classifyInstant(tx, '', '', true, card);
+        grid.appendChild(bInt);
+      }
     }
 
     list.appendChild(card);
   });
 }
 
-async function classifyNow(movId, cuenta, subcentro, marcarInterno, cardEl) {
-  cardEl.style.opacity = '0.45';
+function classifyInstant(tx, cuenta, subcentro, marcarInterno, cardEl) {
+  // 1. Feedback instantáneo (0 ms de espera)
+  if (cardEl) {
+    cardEl.classList.add('dismissing');
+    setTimeout(() => cardEl.remove(), 140);
+  }
+
+  // 2. Actualizar memoria local inmediatamente
+  state.data.pendientes = (state.data.pendientes || []).filter(m => m.ID_Mov !== tx.ID_Mov);
+  const histMatch = (state.data.historial || []).find(m => m.ID_Mov === tx.ID_Mov);
+  const prop = tx.Propiedad_Fondo || 'Personal_Mixta';
+  const esReemb = (!marcarInterno && cuenta && cuenta !== 'Personal (Ángel)' && prop === 'Personal_Mixta' &&
+    tx.Tipo_Operacion !== 'Ingreso_Reembolso' && tx.Tipo_Operacion !== 'Pago_TC') ? 'SI' : 'NO';
+
+  if (histMatch) {
+    if (marcarInterno) {
+      histMatch.Tipo_Operacion = 'Transferencia_Interna';
+      histMatch.Cuenta_Destino = 'Personal (Ángel)';
+      histMatch.Subcentro = '';
+      histMatch.Es_Reembolsable = 'NO';
+      histMatch.Estado_Reembolso = 'N/A';
+      histMatch.Estado_Conciliacion = 'Conciliado_Alerta';
+    } else {
+      histMatch.Cuenta_Destino = cuenta;
+      histMatch.Subcentro = subcentro || '';
+      histMatch.Es_Reembolsable = esReemb;
+      histMatch.Estado_Reembolso = esReemb === 'SI' ? 'Pendiente' : 'N/A';
+      histMatch.Estado_Conciliacion = 'Conciliado_Alerta';
+    }
+  }
+
+  // Recalcular reembolsos locales en memoria
+  recomputeLocalReembolsos();
+  updateBadgesAndKPIs();
+  renderMovimientos();
+  renderResumen();
+  if (!state.data.pendientes.length) {
+    setTimeout(renderPendientes, 160);
+  }
+
+  // 3. Encolar guardado silencioso en lote (sin bloquear al usuario)
+  state.saveQueue.push({
+    txBackup: tx,
+    payload: { movId: tx.ID_Mov, cuentaDestino: cuenta, subcentro: subcentro || '', marcarInterno: Boolean(marcarInterno) }
+  });
+  scheduleQueueFlush();
+}
+
+function scheduleQueueFlush() {
+  setSyncStatus(`Guardando (${state.saveQueue.length})...`);
+  clearTimeout(state.flushTimer);
+  // Agrupa clics rápidos (350ms) en un solo viaje al servidor
+  state.flushTimer = setTimeout(flushSaveQueue, 350);
+}
+
+async function flushSaveQueue() {
+  if (state.flushingQueue || !state.saveQueue.length) return;
+  state.flushingQueue = true;
+  const batch = state.saveQueue.splice(0, 15);
+  setSyncStatus(`Guardando (${batch.length})...`);
+
   try {
-    const res = await apiCall('classifyPending', { movId, cuentaDestino: cuenta, subcentro, marcarInterno });
-    toast(marcarInterno ? 'Marcada como transferencia interna' : `Asignado a ${cuenta}${res.esReembolsable === 'SI' ? ' (Reembolso abierto)' : ''}`);
-    await syncAll(true);
+    await apiCall('classifyBatch', { items: batch.map(b => b.payload) });
+    if (state.saveQueue.length) {
+      state.flushingQueue = false;
+      flushSaveQueue();
+    } else {
+      const t = new Date().toLocaleTimeString('es-DO', { hour: '2-digit', minute: '2-digit' });
+      setSyncStatus('Guardado ✓ · ' + t);
+      state.flushingQueue = false;
+    }
   } catch (err) {
-    cardEl.style.opacity = '1';
-    toast(err.message, 4000);
+    // Rollback seguro si falla red
+    batch.forEach(b => state.data.pendientes.unshift(b.txBackup));
+    renderPendientes();
+    updateBadgesAndKPIs();
+    setSyncStatus('Error al guardar');
+    toast('No se pudo guardar: ' + err.message, 4500);
+    state.flushingQueue = false;
+  }
+}
+
+function recomputeLocalReembolsos() {
+  const map = {};
+  (state.data.historial || []).forEach(m => {
+    if (m.Es_Reembolsable === 'SI' && m.Estado_Reembolso === 'Pendiente' && m.Cuenta_Destino) {
+      const k = m.Cuenta_Destino;
+      if (!map[k]) map[k] = { empresa: k, dop: 0, usd: 0, count: 0 };
+      const amt = parseFloat(m.Monto_Original) || 0;
+      if (String(m.Moneda).toUpperCase() === 'USD') map[k].usd += amt;
+      else map[k].dop += amt;
+      map[k].count++;
+    }
+  });
+  state.data.reembolsos = Object.values(map);
+}
+
+// ============================================================================
+// TAB 3: MOVIMIENTOS / HISTORIAL FILTRABLE POR FECHA, CUENTA Y SUBCUENTA
+// ============================================================================
+function getPresetDateRange(preset) {
+  const now = new Date();
+  const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+  const fmt = (dt) => `${dt.getFullYear()}-${String(dt.getMonth()+1).padStart(2,'0')}-${String(dt.getDate()).padStart(2,'0')}`;
+
+  if (preset === 'today') return { desde: fmt(now), hasta: fmt(now) };
+  if (preset === '7d') return { desde: fmt(new Date(y, m, d - 6)), hasta: fmt(now) };
+  if (preset === 'month') return { desde: fmt(new Date(y, m, 1)), hasta: fmt(now) };
+  if (preset === 'prevmonth') return { desde: fmt(new Date(y, m - 1, 1)), hasta: fmt(new Date(y, m, 0)) };
+  if (preset === 'custom') {
+    return {
+      desde: document.getElementById('fltDesde').value || '',
+      hasta: document.getElementById('fltHasta').value || ''
+    };
+  }
+  return { desde: '', hasta: '' };
+}
+
+function updateHistorySubFilter() {
+  const ctaName = document.getElementById('fltCuenta').value;
+  const subSel = document.getElementById('fltSubcentro');
+  const acct = findAccountByName(ctaName);
+  const subs = getSubcentrosForAccount(acct);
+  if (subs.length) {
+    const prev = subSel.value;
+    subSel.innerHTML = `<option value="">Todas (${ctaName === 'Agudelo Construcciones' ? 'Proyectos' : 'Subcuentas'})</option>`;
+    subs.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s; opt.textContent = s;
+      subSel.appendChild(opt);
+    });
+    subSel.value = subs.includes(prev) ? prev : '';
+    subSel.classList.remove('hidden');
+  } else {
+    subSel.value = '';
+    subSel.classList.add('hidden');
+  }
+}
+
+function renderMovimientos() {
+  const listEl = document.getElementById('movimientosList');
+  if (!state.data) return;
+  const all = state.data.historial || [];
+  const { desde, hasta } = getPresetDateRange(state.histPreset);
+  const cta = document.getElementById('fltCuenta').value;
+  const sub = document.getElementById('fltSubcentro').value;
+  const q = (document.getElementById('fltBuscar').value || '').toLowerCase().trim();
+
+  const filtered = all.filter(m => {
+    const fc = String(m.Fecha_Consumo || '');
+    if (desde && fc < desde) return false;
+    if (hasta && fc > hasta) return false;
+    if (cta && m.Cuenta_Destino !== cta) return false;
+    if (sub && m.Subcentro !== sub) return false;
+    if (q) {
+      const hay = `${m.Comercio_Limpio} ${m.Comercio_Banco} ${m.Notas} ${m.Origen_Fondo} ${m.Subcentro} ${m.Cuenta_Destino}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  let sumDop = 0, sumUsd = 0;
+  filtered.forEach(m => {
+    if (m.Tipo_Operacion === 'Pago_TC' || m.Tipo_Operacion === 'Transferencia_Interna' || m.Tipo_Operacion === 'Ingreso_Reembolso') return;
+    const amt = parseFloat(m.Monto_Original) || 0;
+    if (String(m.Moneda).toUpperCase() === 'USD') sumUsd += amt;
+    else sumDop += amt;
+  });
+
+  document.getElementById('histCountLabel').textContent = `Gastos DOP (${filtered.length} mov.)`;
+  document.getElementById('histSumDop').textContent = fmtMoney(sumDop, 'DOP');
+  document.getElementById('histSumUsd').textContent = fmtMoney(sumUsd, 'USD');
+
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="card topbar-sub" style="text-align:center;">No hay transacciones con esos filtros.</div>';
+    return;
+  }
+
+  listEl.innerHTML = '';
+  filtered.slice(0, 150).forEach(tx => {
+    const card = document.createElement('div');
+    card.className = 'tx-card';
+    const horaClean = (tx.Hora && String(tx.Hora).indexOf('1899') === -1) ? (' ' + tx.Hora) : '';
+    const cuentaTag = tx.Cuenta_Destino
+      ? `<span class="badge info">${escapeHtml(tx.Cuenta_Destino.replace(' Construcciones',''))}</span>`
+      : `<span class="badge warn">Sin asignar</span>`;
+    const subTag = tx.Subcentro ? ` <span class="badge ok">${escapeHtml(tx.Subcentro)}</span>` : '';
+    const reembTag = tx.Es_Reembolsable === 'SI'
+      ? ` <span class="badge ${tx.Estado_Reembolso === 'Reembolsado' ? 'ok' : 'warn'}">${tx.Estado_Reembolso === 'Reembolsado' ? 'Reembolsado' : 'Por reembolsar'}</span>` : '';
+
+    card.innerHTML = `
+      <div class="tx-head">
+        <div>
+          <div style="font-weight:700; font-size:0.93rem;">${escapeHtml(tx.Comercio_Limpio || tx.Comercio_Banco)}</div>
+          <div class="tx-meta" style="margin-bottom:4px;">
+            ${escapeHtml(tx.Fecha_Consumo)}${escapeHtml(horaClean)} · ${escapeHtml(tx.Origen_Fondo)}
+            ${tx.Notas ? '<br/><i>' + escapeHtml(tx.Notas) + '</i>' : ''}
+          </div>
+          <div>${cuentaTag}${subTag}${reembTag}</div>
+        </div>
+        <div style="text-align:right;">
+          <div class="tx-amt ${tx.Moneda === 'USD' ? 'usd' : ''}">${fmtMoney(tx.Monto_Original, tx.Moneda)}</div>
+          <div style="margin-top:6px; display:flex; gap:4px; justify-content:flex-end;">
+            ${tx.URL_Recibo_Drive ? `<a class="icon-btn" style="padding:4px 8px; font-size:0.72rem; text-decoration:none;" href="${tx.URL_Recibo_Drive}" target="_blank">🧾</a>` : ''}
+            <button class="icon-btn" style="padding:4px 8px; font-size:0.72rem;" data-edit="1">✏️</button>
+          </div>
+        </div>
+      </div>
+    `;
+    card.querySelector('[data-edit="1"]').onclick = () => openEditModal(tx);
+    listEl.appendChild(card);
+  });
+}
+
+function openEditModal(tx) {
+  state.editingTx = tx;
+  document.getElementById('editModalTitle').textContent =
+    `${tx.Comercio_Limpio || tx.Comercio_Banco} · ${fmtMoney(tx.Monto_Original, tx.Moneda)} (${tx.Fecha_Consumo})`;
+
+  const selCta = document.getElementById('editCuenta');
+  selCta.innerHTML = '';
+  getCuentasList().forEach(c => {
+    const opt = document.createElement('option');
+    opt.value = c.Nombre; opt.textContent = c.Nombre;
+    selCta.appendChild(opt);
+  });
+  selCta.value = tx.Cuenta_Destino || getCuentasList()[0].Nombre;
+  populateEditSubcentro(selCta.value, tx.Subcentro || '');
+  document.getElementById('editNota').value = tx.Notas || '';
+  document.getElementById('editModal').classList.remove('hidden');
+}
+
+function populateEditSubcentro(cuentaName, selectedVal) {
+  const wrap = document.getElementById('editSubWrap');
+  const sel = document.getElementById('editSubcentro');
+  const subs = getSubcentrosForAccount(findAccountByName(cuentaName));
+  if (subs.length) {
+    sel.innerHTML = '<option value="">(Sin subcuenta)</option>';
+    subs.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s; opt.textContent = s;
+      sel.appendChild(opt);
+    });
+    sel.value = selectedVal || '';
+    wrap.classList.remove('hidden');
+  } else {
+    sel.innerHTML = '';
+    wrap.classList.add('hidden');
   }
 }
 
 // ============================================================================
-// ESTADOS DE CUENTA PDF: DESBLOQUEO LOCAL EN CASCADA CON PDF.JS
+// TAB 4: ESTADOS DE CUENTA PDF (DESBLOQUEO LOCAL EN CASCADA)
 // ============================================================================
 function renderEstados() {
   const wrap = document.getElementById('estadosList');
   const items = (state.data && state.data.estados) || [];
   if (!items.length) {
-    wrap.innerHTML = '<div class="card topbar-sub">Aún no hay estados de cuenta PDF detectados. Usa "Prueba 15 días" en Pendientes para traer tus cortes de diciembre.</div>';
+    wrap.innerHTML = '<div class="card topbar-sub">Aún no hay estados de cuenta PDF detectados. Usa "Prueba 15 días" en Pendientes.</div>';
     return;
   }
 
@@ -312,7 +629,6 @@ async function runLocalPdfAudit(st) {
     const fileData = await apiCall('getPdfBase64', { driveFileId: st.Drive_File_ID });
     const rawBytes = base64ToUint8Array(fileData.base64);
 
-    // Lista en cascada automática (sin preguntar primero): sin clave -> cédula -> RNC -> clave guardada del banco
     const ced = (state.cfg.cedula || '').trim();
     const rnc = (state.cfg.rnc || '').trim();
     const bankKey = 'pdfpwd_' + st.Banco.toLowerCase().replace(/\s+/g, '');
@@ -332,8 +648,7 @@ async function runLocalPdfAudit(st) {
     }
 
     const uniqueCandidates = [...new Set(candidates)];
-    let pdfDoc = null;
-    let workingPwd = null;
+    let pdfDoc = null, workingPwd = null;
 
     for (const pwd of uniqueCandidates) {
       try {
@@ -346,7 +661,6 @@ async function runLocalPdfAudit(st) {
       }
     }
 
-    // Solo si NINGUNA clave automática funcionó, preguntar al usuario
     if (!pdfDoc) {
       const manualPwd = await askPasswordModal(st.Banco + ' *' + st.Ultimos_4);
       if (manualPwd === null) return;
@@ -357,7 +671,7 @@ async function runLocalPdfAudit(st) {
       saveLocalCfg({ [bankKey]: workingPwd });
     }
 
-    toast('PDF desbloqueado en tu teléfono. Extrayendo texto y conciliando con IA...', 6000);
+    toast('PDF desbloqueado. Conciliando con IA...', 6000);
     let fullText = '';
     for (let p = 1; p <= pdfDoc.numPages; p++) {
       const page = await pdfDoc.getPage(p);
@@ -366,10 +680,7 @@ async function runLocalPdfAudit(st) {
     }
 
     const result = await apiCall('reconcileStatementText', {
-      idCorte: st.ID_Corte,
-      banco: st.Banco,
-      ultimos4: st.Ultimos_4,
-      pdfText: fullText
+      idCorte: st.ID_Corte, banco: st.Banco, ultimos4: st.Ultimos_4, pdfText: fullText
     });
 
     renderAuditReport(st, result);
@@ -383,11 +694,11 @@ async function runLocalPdfAudit(st) {
 function renderAuditReport(st, res) {
   const box = document.getElementById('statementAuditReport');
   const r = res.resumen;
-  let reimbHtml = (r.reembolsosCorte || []).map(x =>
+  const reimbHtml = (r.reembolsosCorte || []).map(x =>
     `<li><b>${escapeHtml(x.empresa)}:</b> ${fmtMoney(x.dop, 'DOP')} · ${fmtMoney(x.usd, 'USD')} (${x.count} mov.)</li>`
   ).join('') || '<li>Sin reembolsos empresariales en este corte.</li>';
 
-  let ocultosHtml = (r.ocultosDetalle || []).map(o =>
+  const ocultosHtml = (r.ocultosDetalle || []).map(o =>
     `<li style="color:#fca5a5;">${escapeHtml(o.comercio)}: ${fmtMoney(o.monto, o.moneda)}</li>`
   ).join('') || '<li style="color:#6ee7b7;">Ningún cargo oculto detectado.</li>';
 
@@ -396,9 +707,9 @@ function renderAuditReport(st, res) {
     <div style="font-size:0.88rem; line-height:1.5;">
       <b>Corte:</b> ${res.fechaCorte || '-'} · <b>Vence:</b> ${res.fechaLimitePago || '-'}<br/>
       <b>Total:</b> ${fmtMoney(res.totalDOP, 'DOP')} / ${fmtMoney(res.totalUSD, 'USD')}<br/>
-      ✅ Conciliados: <b>${r.conciliadas}</b> · ⚠️ Faltantes enviados a Pendientes: <b>${r.faltantes}</b> · 🚨 Cargos ocultos: <b>${r.cargosOcultos}</b>
+      ✅ Conciliados: <b>${r.conciliadas}</b> · ⚠️ Faltantes a Pendientes: <b>${r.faltantes}</b> · 🚨 Cargos ocultos: <b>${r.cargosOcultos}</b>
       <div class="divider"></div>
-      <b>Desglose de pago / reembolso por empresa:</b>
+      <b>Desglose por empresa:</b>
       <ul style="margin:6px 0; padding-left:18px;">${reimbHtml}</ul>
       <b>Cargos bancarios / ocultos:</b>
       <ul style="margin:6px 0; padding-left:18px;">${ocultosHtml}</ul>
@@ -412,28 +723,22 @@ function askPasswordModal(title) {
     const modal = document.getElementById('pwdModal');
     const inp = document.getElementById('pwdModalInput');
     document.getElementById('pwdModalDesc').textContent =
-      `Probamos sin clave, con tu cédula y tu RNC en ${title}. Escribe la contraseña de este banco para guardarla solo en este teléfono:`;
+      `Probamos sin clave, con tu cédula y tu RNC en ${title}. Escribe la contraseña para guardarla solo en este teléfono:`;
     inp.value = '';
     modal.classList.remove('hidden');
     inp.focus();
-
-    const cleanup = (val) => {
-      modal.classList.add('hidden');
-      resolve(val);
-    };
+    const cleanup = (val) => { modal.classList.add('hidden'); resolve(val); };
     document.getElementById('btnPwdCancel').onclick = () => cleanup(null);
     document.getElementById('btnPwdConfirm').onclick = () => cleanup(inp.value.trim());
   });
 }
 
 // ============================================================================
-// RESUMEN, REEMBOLSOS, EFECTIVO Y CHAT IA
+// TAB 5: RESUMEN, REEMBOLSOS, EFECTIVO Y CONSULTOR IA
 // ============================================================================
 function renderResumen() {
+  if (!state.data) return;
   const d = state.data;
-  document.getElementById('kpiCash').textContent = fmtMoney(d.saldoEfectivo, 'DOP');
-  document.getElementById('kpiPending').textContent = (d.pendientes || []).length;
-
   const rList = document.getElementById('reembolsosList');
   if (!d.reembolsos || !d.reembolsos.length) {
     rList.innerHTML = '<div class="topbar-sub">No tienes reembolsos pendientes por cobrar.</div>';
@@ -465,7 +770,7 @@ function renderResumen() {
 }
 
 // ============================================================================
-// CÁMARA (COMPRESIÓN CLIENTE) + VOZ (es-DO)
+// CÁMARA + VOZ + UTILIDADES
 // ============================================================================
 function compressImage(file, maxW = 1280, quality = 0.78) {
   return new Promise((resolve, reject) => {
@@ -490,23 +795,16 @@ function compressImage(file, maxW = 1280, quality = 0.78) {
 
 function toggleVoice() {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) { toast('Tu navegador no soporta dictado por voz. Escribe en el cuadro.'); return; }
-  if (state.isRecording && state.recognition) {
-    state.recognition.stop();
-    return;
-  }
+  if (!SR) { toast('Tu navegador no soporta dictado por voz.'); return; }
+  if (state.isRecording && state.recognition) { state.recognition.stop(); return; }
   const rec = new SR();
-  rec.lang = 'es-DO';
-  rec.interimResults = false;
-  state.recognition = rec;
-  state.isRecording = true;
+  rec.lang = 'es-DO'; rec.interimResults = false;
+  state.recognition = rec; state.isRecording = true;
   document.getElementById('btnVoice').classList.add('recording');
   document.getElementById('voiceLabel').textContent = 'Escuchando...';
-
   rec.onresult = (e) => {
-    const txt = e.results[0][0].transcript;
     const box = document.getElementById('txtNota');
-    box.value = (box.value ? box.value + ' ' : '') + txt;
+    box.value = (box.value ? box.value + ' ' : '') + e.results[0][0].transcript;
     toast('Dictado capturado');
   };
   rec.onend = () => {
@@ -518,9 +816,6 @@ function toggleVoice() {
   rec.start();
 }
 
-// ============================================================================
-// EVENTOS Y ARRANQUE
-// ============================================================================
 function base64ToUint8Array(b64) {
   const bin = atob(b64);
   const arr = new Uint8Array(bin.length);
@@ -531,21 +826,25 @@ function escapeHtml(s) {
   return String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
+function switchTab(tabName) {
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === tabName));
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('tab-' + tabName).classList.add('active');
+  document.getElementById('btnSettingsTop').classList.toggle('active-gear', tabName === 'ajustes');
+}
+
+// ============================================================================
+// ARRANQUE Y EVENTOS
+// ============================================================================
 document.addEventListener('DOMContentLoaded', () => {
-  // Registrar Service Worker
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Navegación inferior
   document.querySelectorAll('.nav-btn').forEach(btn => {
-    btn.onclick = () => {
-      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
-      document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
-      btn.classList.add('active');
-      document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
-    };
+    btn.onclick = () => switchTab(btn.dataset.tab);
   });
+  document.getElementById('btnSettingsTop').onclick = () => switchTab('ajustes');
 
   // Cargar ajustes locales
   document.getElementById('cfgUrl').value = state.cfg.url || '';
@@ -553,7 +852,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('cfgCedula').value = state.cfg.cedula || '';
   document.getElementById('cfgRnc').value = state.cfg.rnc || '';
 
-  // Cámara
+  // Cámara & Voz
   document.getElementById('btnCamera').onclick = () => document.getElementById('fileCamera').click();
   document.getElementById('fileCamera').onchange = async (e) => {
     const file = e.target.files[0];
@@ -567,11 +866,9 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('fileCamera').value = '';
     document.getElementById('imgPreviewWrap').classList.add('hidden');
   };
-
-  // Voz
   document.getElementById('btnVoice').onclick = toggleVoice;
 
-  // Enviar captura
+  // Enviar captura rápida
   document.getElementById('btnEnviarCaptura').onclick = async () => {
     if (!state.selectedAccount) { toast('Toca primero la cuenta destino'); return; }
     if (!state.capturedBase64 && !document.getElementById('txtNota').value.trim()) {
@@ -582,7 +879,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await apiCall('uploadReceipt', {
         cuentaDestino: state.selectedAccount,
-        subcentro: state.selectedProject,
+        subcentro: state.selectedSubcentro,
         origenFondo: document.getElementById('selOrigenFondo').value,
         notaTexto: document.getElementById('txtNota').value.trim(),
         imageBase64: state.capturedBase64
@@ -593,13 +890,12 @@ document.addEventListener('DOMContentLoaded', () => {
         <div class="card-title" style="color:#6ee7b7;">${res.status === 'conciliado_con_alerta' ? '🔗 Conciliado con alerta de tarjeta' : '✅ Gasto guardado'}</div>
         <div style="font-size:0.88rem; line-height:1.5;">
           <b>${escapeHtml(r.comercio || 'Movimiento')}</b> · ${fmtMoney(r.monto, r.moneda)}<br/>
-          Cuenta: <b>${escapeHtml(state.selectedAccount)}</b> ${state.selectedProject ? '(' + escapeHtml(state.selectedProject) + ')' : ''}<br/>
+          Cuenta: <b>${escapeHtml(state.selectedAccount)}</b> ${state.selectedSubcentro ? '(' + escapeHtml(state.selectedSubcentro) + ')' : ''}<br/>
           NCF: ${escapeHtml(r.ncf || 'Sin NCF')} (${escapeHtml(r.tipoNcf || 'Informal')})
           ${res.pregunta ? '<div class="alert-banner" style="margin:8px 0 0;">❓ ' + escapeHtml(res.pregunta) + '</div>' : ''}
         </div>
       `;
       box.classList.remove('hidden');
-      // Limpiar formulario
       state.capturedBase64 = '';
       document.getElementById('txtNota').value = '';
       document.getElementById('imgPreviewWrap').classList.add('hidden');
@@ -612,7 +908,53 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   };
 
-  // Botones de barrido Gmail
+  // Filtros en Movimientos
+  document.querySelectorAll('#datePresetGrid button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#datePresetGrid button').forEach(b => b.classList.remove('selected'));
+      btn.classList.add('selected');
+      state.histPreset = btn.dataset.preset;
+      document.getElementById('customDateWrap').classList.toggle('hidden', state.histPreset !== 'custom');
+      renderMovimientos();
+    };
+  });
+  document.getElementById('fltDesde').onchange = renderMovimientos;
+  document.getElementById('fltHasta').onchange = renderMovimientos;
+  document.getElementById('fltCuenta').onchange = () => { updateHistorySubFilter(); renderMovimientos(); };
+  document.getElementById('fltSubcentro').onchange = renderMovimientos;
+  document.getElementById('fltBuscar').oninput = renderMovimientos;
+
+  // Modal de edición rápida desde Movimientos
+  document.getElementById('editCuenta').onchange = (e) => populateEditSubcentro(e.target.value, '');
+  document.getElementById('btnEditCancel').onclick = () => document.getElementById('editModal').classList.add('hidden');
+  document.getElementById('btnEditSave').onclick = () => {
+    const tx = state.editingTx;
+    if (!tx) return;
+    const newCta = document.getElementById('editCuenta').value;
+    const newSub = document.getElementById('editSubcentro').value || '';
+    const newNota = document.getElementById('editNota').value.trim();
+    document.getElementById('editModal').classList.add('hidden');
+
+    // Optimistic update instantáneo también al editar
+    tx.Cuenta_Destino = newCta;
+    tx.Subcentro = newSub;
+    tx.Notas = newNota;
+    const prop = tx.Propiedad_Fondo || 'Personal_Mixta';
+    tx.Es_Reembolsable = (newCta !== 'Personal (Ángel)' && prop === 'Personal_Mixta' && tx.Tipo_Operacion === 'Gasto') ? 'SI' : 'NO';
+    tx.Estado_Reembolso = tx.Es_Reembolsable === 'SI' ? (tx.Estado_Reembolso === 'Reembolsado' ? 'Reembolsado' : 'Pendiente') : 'N/A';
+    recomputeLocalReembolsos();
+    renderMovimientos();
+    renderResumen();
+
+    state.saveQueue.push({
+      txBackup: tx,
+      payload: { movId: tx.ID_Mov, cuentaDestino: newCta, subcentro: newSub, notas: newNota }
+    });
+    scheduleQueueFlush();
+    toast('Transacción actualizada');
+  };
+
+  // Barridos Gmail
   document.getElementById('btnSyncTop').onclick = () => syncAll(false);
   document.getElementById('btnScan48').onclick = async () => {
     toast('Escaneando Gmail (últimas 48h)...', 5000);
@@ -627,11 +969,11 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const res = await apiCall('runScanNow', { days: 15, includeBeforeStart: true });
       state.data = res.init; renderAll();
-      toast(`Prueba lista: ${res.scan.alertasNuevas} alertas, ${res.scan.transferencias} transf., ${res.scan.estadosPdf} PDFs`);
+      toast(`Prueba lista: ${res.scan.alertasNuevas} alertas, ${res.scan.transferencias} transf., ${res.scan.paypalEnriquecidos} PayPal`);
     } catch (err) { toast(err.message, 5000); }
   };
 
-  // Efectivo manual
+  // Efectivo manual & Consultor IA
   document.getElementById('btnAddCash').onclick = async () => {
     const amt = parseFloat(document.getElementById('cashAmt').value);
     const note = document.getElementById('cashNote').value.trim();
@@ -645,7 +987,6 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { toast(err.message); }
   };
 
-  // Chat Consultor IA
   document.getElementById('btnAskAI').onclick = async () => {
     const q = document.getElementById('chatInput').value.trim();
     if (!q) return;
@@ -677,7 +1018,13 @@ document.addEventListener('DOMContentLoaded', () => {
     toast('Cédula y RNC guardados solo en este dispositivo');
   };
 
-  // Configuración dinámica (Agudelo proyectos, cuentas, productos)
+  // Ajustes dinámicos: Subcuentas Personales, Proyectos Agudelo, Cuentas y Productos
+  document.getElementById('btnSavePersonalSubs').onclick = async () => {
+    try {
+      state.data = await apiCall('saveConfig', { personalSubcuentas: document.getElementById('cfgPersonalSubs').value.trim() });
+      renderAll(); toast('Subcuentas personales actualizadas');
+    } catch (err) { toast(err.message); }
+  };
   document.getElementById('btnSaveAgudeloProjs').onclick = async () => {
     try {
       state.data = await apiCall('saveConfig', { agudeloProyectos: document.getElementById('cfgAgudeloProjs').value.trim() });
@@ -686,10 +1033,12 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   document.getElementById('btnAddAcct').onclick = async () => {
     const nombre = document.getElementById('newAcctName').value.trim();
+    const subcentros = document.getElementById('newAcctSubs').value.trim();
     if (!nombre) return;
     try {
-      state.data = await apiCall('saveConfig', { nuevaCuenta: { nombre } });
+      state.data = await apiCall('saveConfig', { nuevaCuenta: { nombre, subcentros } });
       document.getElementById('newAcctName').value = '';
+      document.getElementById('newAcctSubs').value = '';
       renderAll(); toast('Cuenta agregada');
     } catch (err) { toast(err.message); }
   };
